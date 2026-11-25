@@ -158,10 +158,13 @@ export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: stri
 
 
 /**
- * The SDK refuses calls whose permission the manifest does not declare, and the
- * owner can only allow declared permissions — so an undeclared call is a
- * runtime error every time. Warn when the app's own scripts use an SDK
- * namespace the manifest does not cover.
+ * The SDK refuses calls whose permission the manifest does not declare, so an
+ * undeclared SDK call is a runtime error every time. Warn when the app's own
+ * scripts use an SDK namespace the manifest does not cover. (This is about
+ * honest apps: the SDK's check runs in the page, and a panel on the box's
+ * origin can reach /api/* with the user's session without the SDK — the
+ * manifest's permissions are not a fence for panel code. See README
+ * "Permission model".)
  */
 export function checkSdkUsage(manifest: Manifest, files: ZipEntry[]): Problem[] {
   const declared = new Set(manifest.permissions ?? []);

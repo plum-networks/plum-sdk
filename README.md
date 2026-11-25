@@ -204,9 +204,20 @@ The box injects a prelude into each app's entry HTML:
 
 The SDK reads `window.__PLUM_APP__.perms` and throws `PermissionDeniedError`
 when an app calls an API without the matching permission. That is a courtesy to
-honest apps, not a fence: the box enforces the same permissions server-side on
-`/api/apps/*` and on the `/apps/{id}/svc/*` proxy, and a `.plu` only installs at
-all if it carries a signature from a publisher key the box's owner trusts.
+honest apps, not a fence. A `.plu` only installs at all if it carries a
+signature from a publisher key the box's owner trusts.
+
+**Limit — panels run with the user's whole session.** A panel page is served
+from `/apps/{id}/` on the box's own origin, so the browser sends the signed-in
+user's session cookie with any `fetch('/api/…')` the page makes, whether or not
+it goes through the SDK. The manifest's `permissions` therefore do not bound
+what a panel's code can do: it can use every box API the user can (all of that
+user's files, and the box's admin APIs when the owner opens it). Treat panel
+code as code that holds the user's full session — install third-party panels
+only from publishers you trust, and keep the permission screen's meaning in
+mind. Server `.plu` code is different: its process only reaches core through
+the control socket, which checks the manifest's permissions. Isolating panels
+(an opaque origin with token-based SDK calls) is planned but not decided.
 
 ## Development
 
