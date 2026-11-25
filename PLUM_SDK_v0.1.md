@@ -308,7 +308,8 @@ svc.Publish(plumsvc.Files,     "out/report.pdf",        "Reports/report.pdf") //
 **규칙**
 
 - 큰 파일은 `PLUM_APP_DATA_DIR` 에 받은 뒤 `Publish` 로 사용자 스토리지에 넘긴다 (브라우저 경유 ❌).
-- `bin` 은 번들 안 상대경로 실행 파일. 현재 **first-party 전용**(서명 검증 전까지) — arm64 ELF.
+- `bin` 은 번들 안 상대경로 실행 파일 — 정적 arm64 ELF. 번들은 박스 주인이 신뢰한 발행자 키로 서명돼야 설치된다(`plum-dev pair` / 스토어 덧서명).
+- `Publish` 의 src 는 일반 파일·폴더만: 심볼릭 링크(또는 그것을 담은 폴더)는 `ErrNotPublishable` 로 거절된다.
 - `healthPath`(기본 `/healthz`)가 `<500` 을 반환하면 ready 로 표시.
 - `plumsvc` 는 지금 다운로더에 동봉돼 있으나, 추후 서드파티용 공유 모듈로 분리 예정.
 
