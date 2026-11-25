@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { errorFromBody } from '../src/api.js';
-import { errorHint } from '../src/cli.js';
+import { errorHint, maskToken } from '../src/cli.js';
 
 describe('errors from the box and the store', () => {
   it('reads the box shape', () => {
@@ -29,5 +29,27 @@ describe('errors from the box and the store', () => {
     expect(errorHint(errorFromBody(500, '', {}))).toBeUndefined();
     expect(errorHint(errorFromBody(401, '', { error: 'unauthorized' }))).toContain('plum-dev pair');
     expect(errorHint(errorFromBody(404, '', { error: 'pairing_failed' }))).toContain('again');
+  });
+});
+
+describe('secrets on screen and on disk', () => {
+  it('whoami shows the kind of token and its last four only', () => {
+    expect(maskToken('plum_pub_ab12cd34_0123456789abcdefWXYZ')).toBe('plum_pub_…WXYZ');
+    expect(maskToken('short')).toBe('…');
+  });
+});
+
+import { chmodSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { generateKey, saveKey } from '../src/keys.js';
+
+describe('key files', () => {
+  it('a key written over an existing 0644 file ends up 0600', () => {
+    const p = join(mkdtempSync(join(tmpdir(), 'plumdev-keys-')), 'publisher.key');
+    writeFileSync(p, 'old');
+    chmodSync(p, 0o644);
+    saveKey(p, generateKey());
+    expect(statSync(p).mode & 0o777).toBe(0o600);
   });
 });

@@ -3,7 +3,7 @@
 // base64url(64-byte private key = seed || public), public keys rendered as
 // "ed25519:<base64url raw 32 bytes>", KID = "pub-" + sha256(raw)[0:16 hex].
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const PURPOSE_PUBLISHER = 'plum-publisher-v1';
@@ -57,6 +57,7 @@ export function saveKey(path: string, key: PublisherKey): void {
   const priv64 = Buffer.concat([rawSeed(key.privateKey), key.pub]);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, KEY_FILE_PREFIX + b64url.encode(priv64) + '\n', { mode: 0o600 });
+  chmodSync(path, 0o600); // `mode` applies only when the file is created
 }
 
 export function loadKey(path: string): PublisherKey {

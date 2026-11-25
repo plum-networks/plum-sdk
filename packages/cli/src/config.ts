@@ -1,6 +1,6 @@
 // ~/.config/plum-dev/: credentials.json (box url + developer token, 0600),
 // publisher.key and publisher.key.recovery (see keys.ts).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -49,7 +49,9 @@ export function loadCredentials(): Credentials | null {
 
 export function saveCredentials(c: Credentials): void {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(join(configDir(), 'credentials.json'), JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  const p = join(configDir(), 'credentials.json');
+  writeFileSync(p, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(p, 0o600); // `mode` applies only when the file is created
 }
 
 export const DEFAULT_STORE = 'https://store.plum.im';

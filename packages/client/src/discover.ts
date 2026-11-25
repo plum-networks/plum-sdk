@@ -49,5 +49,10 @@ export async function discover(
   if (!subdomain) {
     throw errorFromResponse(502, "relay lookup returned no subdomain");
   }
+  // The relay's answer becomes the host this client talks to: one box label
+  // and nothing else (no dots, slashes, ports or userinfo).
+  if (typeof subdomain !== "string" || !/^pb-[a-z0-9-]{1,59}$/.test(subdomain)) {
+    throw errorFromResponse(502, "relay lookup returned an invalid subdomain");
+  }
   return { subdomain, baseUrl: `https://${subdomain}.${env.boxDomain}` };
 }

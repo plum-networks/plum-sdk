@@ -20,7 +20,7 @@
 //   escrow (seal [-o file] | open <file>)                  passphrase-encrypted key backup for the console
 //   whoami
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -370,16 +370,27 @@ async function cmdTesters(a: Args) {
   } else throw new UsageError('testers <app-id> [list | add <serial> | rm <serial>]');
 }
 
+/** "plum_pub_…abcd": the kind and the last four, never the secret part. */
+export function maskToken(t: string): string {
+  const kind = /^plum_[a-z]+_/.exec(t)?.[0] ?? '';
+  return `${kind}…${t.length > kind.length + 8 ? t.slice(-4) : ''}`;
+}
+
 async function cmdEscrow(a: Args) {
   const verb = a.pos[0];
+  // A passphrase on the command line stays in the shell history and in `ps`.
+  if (a.flags.passphrase !== undefined) {
+    throw new UsageError('escrow: --passphrase was removed (it ends up in shell history). Type it at the prompt, or set PLUM_ESCROW_PASSPHRASE.');
+  }
   const which = a.flags['recovery-key'] ? keyPath() + '.recovery' : keyPath();
   if (verb === 'seal') {
     if (!existsSync(which)) throw new Error(`${which} not found`);
-    const pass = str(a.flags, 'passphrase') ?? process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase (min 8 chars, not stored anywhere): '));
+    const pass = process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase (min 8 chars, not stored anywhere): '));
     const blob = sealEscrow(readFileSync(which), pass);
     const out = str(a.flags, 'o') ?? str(a.flags, 'out');
     if (out) {
       writeFileSync(out, blob + '\n', { mode: 0o600 });
+      chmodSync(out, 0o600);
       console.log(`${out}: escrow blob for ${basename(which)} — paste it into developer.plum.im › Signing keys › Escrow`);
     } else console.log(blob);
     return;
@@ -387,11 +398,12 @@ async function cmdEscrow(a: Args) {
   if (verb === 'open') {
     const file = a.pos[1];
     if (!file) throw new UsageError('escrow open <blob-file> [-o key-file]');
-    const pass = str(a.flags, 'passphrase') ?? process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase: '));
+    const pass = process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase: '));
     const key = openEscrow(readFileSync(file, 'utf8'), pass);
     const out = str(a.flags, 'o') ?? str(a.flags, 'out') ?? which;
     if (existsSync(out) && !a.flags.force) throw new Error(`${out} exists; pass --force to overwrite`);
     writeFileSync(out, key, { mode: 0o600 });
+    chmodSync(out, 0o600);
     console.log(`restored ${out}`);
     return;
   }
@@ -738,7 +750,7 @@ async function cmdWhoami() {
   else console.log('box        (not paired; run plum-dev pair <box-url>)');
   if (c?.emulator) console.log(`emulator   ${c.emulator.box}  (plum-dev push --target emulator)`);
   if (c?.publisher_token) {
-    console.log(`store      ${c.store || 'https://store.plum.im'}  token ${c.publisher_token.slice(0, 17)}…`);
+    console.log(`store      ${c.store || 'https://store.plum.im'}  token ${maskToken(c.publisher_token)}`);
     const { store, token } = storeCredentials({});
     const ns = (await refreshStoreNamespaces(store, token)) ?? c.store_namespaces;
     console.log(`namespace  ${ns?.length ? ns.join(', ') : ns ? '(none yet — open developer.plum.im once)' : '(unknown — the store did not answer)'}`);

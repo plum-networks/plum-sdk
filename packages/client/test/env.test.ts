@@ -193,6 +193,13 @@ describe("each environment takes only its own addresses", () => {
     ]);
   });
 
+  it("the deprecated discover refuses a subdomain that is not one box label", async () => {
+    for (const sub of ["evil.example/x", "pb-abc.evil.example", "pb-abc:8443", "attacker@pb-abc", "PB-ABC", "pb-"]) {
+      const { http } = recorder(JSON.stringify({ subdomain: sub }));
+      await expect(discover("a@example.com", { http })).rejects.toThrow(/invalid subdomain/);
+    }
+  });
+
   it("PlumClient", () => {
     const prod = new PlumClient({ baseUrl: PROD_BOX + "/" });
     expect([prod.baseUrl, prod.boxDomain, prod.portalOrigin]).toEqual([PROD_BOX, "plumbox.me", "https://plumbox.me"]);
