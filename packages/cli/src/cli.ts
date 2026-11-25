@@ -207,6 +207,22 @@ async function cmdKeygen(a: Args) {
   if (a.flags['print-recovery']) console.log('\n' + readFileSync(recPath, 'utf8'));
 }
 
+/**
+ * The question asked for the pairing code. A box that says code_length (8)
+ * shows letters and digits; an older box sends none and shows 6 digits.
+ */
+export function pairingCodePrompt(codeLength?: number): string {
+  if (typeof codeLength === 'number' && codeLength > 0 && codeLength !== 6) {
+    return `${codeLength}-character code shown on the box (letters and digits; spaces, dashes and case do not matter): `;
+  }
+  return '6-digit code shown on the box: ';
+}
+
+/** "abcd-2345", "ABCD 2345" → "ABCD2345". A 6-digit code is unchanged. */
+export function normalizePairingCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, '').toUpperCase();
+}
+
 async function cmdPair(a: Args) {
   const boxArg = a.pos[0];
   const env = plumEnv(str(a.flags, 'env'));
@@ -228,12 +244,18 @@ async function cmdPair(a: Args) {
   const begin = await api.pairBegin(box, formatPublicKey(key.pub), name, namespace);
   console.log(`pairing request sent to ${box} (kid ${begin.kid}, namespace ${namespace}, expires in ${Math.round(begin.expires_in / 60)} min)`);
   console.log(begin.hint);
-  const code = str(a.flags, 'code') ?? (await ask('6-digit code shown on the box: '));
+  console.log(`Check that the request on the box shows kid ${begin.kid} before you give its code.`);
+  const code = normalizePairingCode(str(a.flags, 'code') ?? (await ask(pairingCodePrompt(begin.code_length))));
   const done = await api.pairConfirm(box, begin.pairing_id, code);
   if (!done.token) throw new Error('the box confirmed the key but issued no developer token; upgrade the box or use `plum-dev login --token`');
   // Keep the publisher token, its namespaces and the emulator session: pairing replaces only the box.
-  saveCredentials({ ...(loadCredentials() ?? {}), box, token: done.token, kid: done.kid, namespace: done.namespace_prefix, paired_at: new Date().toISOString() });
+  const { token_expires_at: _oldExpiry, ...prevCreds } = loadCredentials() ?? ({} as Partial<Credentials>);
+  saveCredentials({
+    ...prevCreds, box, token: done.token, kid: done.kid, namespace: done.namespace_prefix, paired_at: new Date().toISOString(),
+    ...(done.token_expires_at ? { token_expires_at: done.token_expires_at } : {}),
+  } as Credentials);
   console.log(`paired: ${box} trusts ${done.kid} for apps under "${done.namespace_prefix}" (box trust level ${done.trust_level})`);
+  if (done.token_expires_at) console.log(`the developer token works until ${done.token_expires_at}; after that, run plum-dev pair ${box} again`);
   console.log(`credentials saved to ${join(configDir(), 'credentials.json')}`);
 }
 
@@ -681,7 +703,7 @@ async function cmdWhoami() {
     const k = loadKey(keyPath());
     console.log(`publisher  ${formatPublicKey(k.pub)}  kid ${kid(k.pub)}`);
   } else console.log('publisher  (no key; run plum-dev keygen)');
-  if (c) console.log(`box        ${c.box}${c.namespace ? '  namespace ' + c.namespace : ''}${c.paired_at ? '  paired ' + c.paired_at : ''}`);
+  if (c) console.log(`box        ${c.box}${c.namespace ? '  namespace ' + c.namespace : ''}${c.paired_at ? '  paired ' + c.paired_at : ''}${c.token_expires_at ? '  token until ' + c.token_expires_at : ''}`);
   else console.log('box        (not paired; run plum-dev pair <box-url>)');
   if (c?.emulator) console.log(`emulator   ${c.emulator.box}  (plum-dev push --target emulator)`);
   if (c?.publisher_token) {
@@ -695,7 +717,7 @@ async function cmdWhoami() {
 const HELP = `plum-dev ${VERSION} — build, sign and install Plum Box apps on your own box
 
   keygen [--force]                       create publisher + recovery keys
-  pair <box-url> [--name N] [--namespace dev.me.] [--code 123456] [--insecure]
+  pair <box-url> [--name N] [--namespace dev.me.] [--code ABCD-2345] [--insecure]
   login --box <url> --token <plum_pat_…>  |  login --publisher-token <plum_pub_…> [--store <url>]
   init <name> [--template panel|server-go] [--namespace dev.you.] [--id <app id>]
   validate [dir|.plu] [--allow-host-arch]
@@ -751,6 +773,19 @@ export function errorHint(e: api.BoxError): string | undefined {
     case 'version_exists':
     case 'version_not_increasing':
       return 'raise "version" in manifest.json';
+    case 'pairing_closed':
+      return 'the box owner opens Settings › Developer and presses "Accept pairing"; then run plum-dev pair again within 10 minutes';
+    case 'pairing_locked':
+      return `too many wrong codes, so the box stopped pairing for a while${e.retryAfter ? ` — try again in about ${Math.ceil(e.retryAfter / 60)} min` : ''}; the owner is told on the box`;
+    case 'pairing_rate_limited':
+      return `too many pairing requests from here — wait${e.retryAfter ? ` about ${Math.ceil(e.retryAfter / 60)} min` : ' a few minutes'} and run plum-dev pair again`;
+    case 'pairing_failed':
+    case 'pairing_code_invalid':
+      if (e.status === 404) return 'the request expired or was withdrawn on the box — run plum-dev pair again for a new code';
+      return 'the code did not match — use the code the box shows for this request (same kid), letters and digits as shown';
+  }
+  if (e.origin === 'box' && e.status === 401) {
+    return 'the box no longer accepts this developer token (it expired, or was revoked) — run plum-dev pair <box-url> again (for the emulator: plum-dev emulator login)';
   }
   if (e.origin === 'store' && e.status === 401) return 'the publisher token was refused — make a new one at developer.plum.im/tokens, then plum-dev login --publisher-token <plum_pub_…>';
   return undefined;

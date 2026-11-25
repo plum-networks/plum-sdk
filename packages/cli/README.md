@@ -8,7 +8,7 @@ nothing unsigned ever runs on a real box.
 ```
 npm i -g @plumbox/dev
 plum-dev keygen                      # once: publisher key + recovery key
-plum-dev pair https://pb-1234.plumbox.me   # the owner reads a 6-digit code off the box
+plum-dev pair https://pb-1234.plumbox.me   # the owner presses "Accept pairing" and reads the code off the box
 plum-dev init hello --template server-go
 cd hello && plum-dev build           # cross-compile the service for the box (arm64)
 plum-dev push --logs                 # sign → install → follow the service log
@@ -19,7 +19,7 @@ plum-dev push --logs                 # sign → install → follow the service l
 | Command | What it does |
 |---|---|
 | `keygen [--force]` | Creates `~/.config/plum-dev/publisher.key` and `publisher.key.recovery` (Ed25519, mode 0600) plus `recovery.pub`. Move the recovery key offline. |
-| `pair <box-url> [--name] [--namespace dev.me.]` | Asks the box to trust your key for apps under your namespace (default: your Plum Store namespace). The owner sees a 6-digit code in Settings › Developer; you type it in. Saves a developer token (`apps:install` + `apps:dev`) to `credentials.json`, keeping the publisher token and emulator session already there. |
+| `pair <box-url> [--name] [--namespace dev.me.]` | Asks the box to trust your key for apps under your namespace (default: your Plum Store namespace). The owner first presses "Accept pairing" in Settings › Developer (the box takes requests for 10 minutes), then reads you the 8-character code shown next to your request (`--code`, or the prompt; spaces, dashes and case do not matter — an older box shows 6 digits). Saves a developer token (`apps:install` + `apps:dev`) to `credentials.json`, keeping the publisher token and emulator session already there. The token expires after 90 days on a current box: on a 401, pair again. |
 | `login --box <url> --token <plum_pat_…>` | Use a token you created yourself instead of pairing. `login --publisher-token <plum_pub_…>` saves a store publishing token and reads your store namespaces, which `init` and `pair` then use. |
 | `init <name> [--template panel\|server-go] [--namespace] [--id]` | Scaffolds an app under your namespace, with a placeholder `icon.png` to replace before publishing. The `server-go` template's service also runs on a laptop (`go run -tags dev .` in `server/`, on 127.0.0.1:8787). |
 | `validate [dir\|.plu] [--allow-host-arch]` | The box's rules, locally: manifest fields, permissions, limits, entry/icon presence, arm64 ELF check for `server.bin`, size caps — and a warning when the store would refuse the icon. |

@@ -18,6 +18,9 @@ export interface Credentials {
   kid?: string;
   namespace?: string;
   paired_at?: string;
+  // When the box's developer token stops working (newer boxes: 90 days after
+  // pairing). Absent for a box that issues tokens without an end.
+  token_expires_at?: string;
   // Plum Store publishing (plum-dev publish): a publisher token from the
   // developer console (developer.plum.im › CLI tokens), never the box token.
   store?: string;

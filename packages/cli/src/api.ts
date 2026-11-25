@@ -5,6 +5,8 @@ import type { Credentials } from './config.js';
 export type Origin = 'box' | 'store';
 
 export class BoxError extends Error {
+  /** Seconds to wait, when the answer said (a 429's retry_after / Retry-After). */
+  public retryAfter?: number;
   constructor(public status: number, public code: string, message: string, public origin: Origin = 'box') {
     super(message);
   }
@@ -14,6 +16,7 @@ interface ErrorBody {
   error?: unknown;
   message?: unknown;
   detail?: unknown;
+  retry_after?: unknown;
 }
 
 /**
@@ -47,7 +50,10 @@ export function errorFromBody(status: number, statusText: string, body: unknown,
       else if (text(n.error)) message = text(n.error)!;
     }
   }
-  return new BoxError(status, code, message, origin);
+  const e = new BoxError(status, code, message, origin);
+  const ra = body && typeof body === 'object' ? (body as ErrorBody).retry_after : undefined;
+  if (typeof ra === 'number' && Number.isFinite(ra) && ra > 0) e.retryAfter = Math.ceil(ra);
+  return e;
 }
 
 async function readError(r: Response, origin: Origin = 'box'): Promise<BoxError> {
@@ -57,7 +63,12 @@ async function readError(r: Response, origin: Origin = 'box'): Promise<BoxError>
   } catch {
     /* not json */
   }
-  return errorFromBody(r.status, r.statusText, body, origin);
+  const e = errorFromBody(r.status, r.statusText, body, origin);
+  if (e.retryAfter === undefined) {
+    const h = Number(r.headers.get('retry-after'));
+    if (Number.isFinite(h) && h > 0) e.retryAfter = Math.ceil(h);
+  }
+  return e;
 }
 
 export async function pairBegin(box: string, pubkey: string, name: string, namespace: string) {
@@ -67,7 +78,9 @@ export async function pairBegin(box: string, pubkey: string, name: string, names
     body: JSON.stringify({ pubkey, name, namespace_prefix: namespace }),
   });
   if (!r.ok) throw await readError(r);
-  return (await r.json()) as { pairing_id: string; kid: string; expires_in: number; hint: string };
+  // code_length: newer boxes (8, letters and digits); an older box sends none
+  // and shows a 6-digit code.
+  return (await r.json()) as { pairing_id: string; kid: string; expires_in: number; hint: string; code_length?: number };
 }
 
 export async function pairConfirm(box: string, pairingId: string, code: string) {
@@ -77,7 +90,9 @@ export async function pairConfirm(box: string, pairingId: string, code: string) 
     body: JSON.stringify({ pairing_id: pairingId, code }),
   });
   if (!r.ok) throw await readError(r);
-  return (await r.json()) as { ok: boolean; kid: string; namespace_prefix: string; trust_level: number; token?: string };
+  // token_expires_at: newer boxes issue a developer token that expires (90
+  // days); an older box's token does not, and it sends no date.
+  return (await r.json()) as { ok: boolean; kid: string; namespace_prefix: string; trust_level: number; token?: string; token_expires_at?: string };
 }
 
 function auth(c: Credentials): Record<string, string> {

@@ -27,5 +27,7 @@ describe('errors from the box and the store', () => {
     expect(errorHint(errorFromBody(409, '', { detail: { error: 'version_not_increasing' } }, 'store'))).toContain('"version"');
     expect(errorHint(errorFromBody(401, '', { detail: 'nope' }, 'store'))).toContain('developer.plum.im/tokens');
     expect(errorHint(errorFromBody(500, '', {}))).toBeUndefined();
+    expect(errorHint(errorFromBody(401, '', { error: 'unauthorized' }))).toContain('plum-dev pair');
+    expect(errorHint(errorFromBody(404, '', { error: 'pairing_failed' }))).toContain('again');
   });
 });

@@ -120,12 +120,22 @@ plum-dev pair https://pb-1234.plumbox.me
 # or on the LAN:  plum-dev pair 192.168.0.10:8443 --insecure
 ```
 
-The box shows a **6-digit code** in Settings › Developer (and in the Plum app);
-type it at the prompt, or pass `--code 123456`. The box then trusts your
-publisher key for app ids under your namespace only (`dev.<you>.` by default,
-`--namespace` to change it) and hands back a developer token, which the CLI
-saves to `~/.config/plum-dev/credentials.json` (0600). Because the code is
-shown *on the box*, you cannot pair with someone else's.
+First the box owner opens Settings › Developer and presses **Accept pairing**:
+the box takes pairing requests for the next 10 minutes only (on a box that is
+closed, `pair` says so and tells you what to ask for). The box then shows an
+**8-character code** (letters and digits) next to your request — check that the
+request shows the same `kid` the CLI printed. Type the code at the prompt, or
+pass `--code ABCD-2345`; spaces, dashes and lower case are fine. (An older box
+has no window and shows a 6-digit code; the same CLI pairs with it.) After ten
+wrong codes the box stops pairing for an hour and tells the owner.
+
+The box then trusts your publisher key for app ids under your namespace only
+(`dev.<you>.` by default, `--namespace` to change it) and hands back a
+developer token, which the CLI saves to `~/.config/plum-dev/credentials.json`
+(0600). On a current box that token expires after 90 days — `plum-dev whoami`
+shows the date — and once it has expired (or the owner revoked it) the box
+answers 401 and the CLI tells you to run `plum-dev pair` again. Because the
+code is shown *on the box*, you cannot pair with someone else's.
 
 Already have a token? `plum-dev login --box <url> --token plum_pat_…`
 (it needs the `apps:install` and `apps:dev` scopes).
