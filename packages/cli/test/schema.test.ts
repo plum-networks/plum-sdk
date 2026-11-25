@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ALLOWED_PERMISSIONS, ID_RE, parseByteSize, validateManifest, MAX_CLIENTS, CLIENT_PLATFORMS, MAX_CLIENT_REDIRECTS, CLIENT_LABEL_RE, MAX_PROTOCOLS, PROTOCOL_TYPES, RESERVED_APP_IDS } from '../src/manifest.js';
+import { ALLOWED_PERMISSIONS, ID_RE, parseByteSize, validateManifest, MAX_CLIENTS, CLIENT_PLATFORMS, MAX_CLIENT_REDIRECTS, CLIENT_LABEL_RE, MAX_PROTOCOLS, PROTOCOL_TYPES, RESERVED_APP_IDS, VERSION_RE, MAX_NAME_CHARS } from '../src/manifest.js';
 
 const schema = JSON.parse(readFileSync(join(__dirname, '..', '..', 'manifest', 'manifest.schema.json'), 'utf8')) as {
   required: string[];
@@ -136,5 +136,38 @@ describe('manifest protocols[]', () => {
     const re = new RegExp(s.items.properties.mount.pattern);
     expect(re.test('/dav/dev.a.cal/calendar/')).toBe(true);
     expect(re.test('/dav/dev.a.cal/a/b/')).toBe(false);
+  });
+});
+
+// SD-12: the same id / name / version rule as the store (and the box).
+describe('manifest id, name and version', () => {
+  const errorsOf = (m: Record<string, unknown>) =>
+    validateManifest(Buffer.from(JSON.stringify(m))).problems.filter((p) => p.level === 'error').map((p) => p.message);
+  const base = { id: 'dev.a.notes', name: 'Notes', version: '1.0.0' };
+
+  it('accepts the versions apps use today', () => {
+    for (const version of ['0.1.0', '1.11.13', '1', '1.2.3.4', '1.2.3-beta.1', '0.2.13', '2026.11.25-rc.3']) {
+      expect(errorsOf({ ...base, version })).toEqual([]);
+    }
+  });
+
+  it('refuses versions that are not version numbers', () => {
+    for (const version of ['1.0/../x', '1.0\r\nX: y', '1.0.0$(touch /tmp/pwn)', '../../im.plum.word/1.0.0', 'v1.0', '1.2.3.4.5', '1.0-', '1.0 beta', '1.0-' + 'a'.repeat(33)]) {
+      expect(errorsOf({ ...base, version }).some((e) => e.startsWith('version'))).toBe(true);
+    }
+    expect(errorsOf({ ...base, version: 1.0 })).toContain('version must be a string, e.g. "1.2.3"');
+  });
+
+  it('wants strings for id and name, a name of at most 80 characters and no control characters', () => {
+    expect(errorsOf({ ...base, id: ['dev.a.notes'] })).toContain('id must be a string');
+    expect(errorsOf({ ...base, name: { ko: '노트' } })).toContain('name must be a string');
+    expect(errorsOf({ ...base, name: '가'.repeat(80) })).toEqual([]);
+    expect(errorsOf({ ...base, name: '가'.repeat(81) })[0]).toMatch(/longer than 80/);
+    expect(errorsOf({ ...base, name: 'Notes\u0007' })).toContain('name must not contain control characters');
+  });
+
+  it('agrees with the schema the store package ships', () => {
+    expect(schema.properties.version.pattern).toBe(VERSION_RE.source);
+    expect(schema.properties.name.maxLength).toBe(MAX_NAME_CHARS);
   });
 });

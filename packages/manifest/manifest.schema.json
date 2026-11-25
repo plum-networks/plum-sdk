@@ -19,12 +19,15 @@
     "name": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 80
+      "maxLength": 80,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
     },
     "version": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 40
+      "maxLength": 40,
+      "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9}){0,3}(-[0-9A-Za-z.]{1,32})?$",
+      "description": "Up to four dot-separated numbers and an optional -suffix of letters, digits and dots (1.2.3, 1.2.3-beta.1). The store and the box apply the same rule."
     },
     "entry": {
       "type": "string",
