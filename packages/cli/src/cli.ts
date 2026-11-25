@@ -27,6 +27,7 @@ import { createInterface } from 'node:readline';
 import * as api from './api.js';
 import { build as buildApp, BUILD_KINDS, type BuildKind } from './build.js';
 import { checkBundle, collectFiles, inspectPlu, resignPlu, signBundle, verifyPlu, type SignOptions } from './bundle.js';
+import { fetchCertFingerprint, formatFingerprint, isLoopbackHost } from './pin.js';
 import { checkBoxEnv, configDir, EMULATOR_BOX, keyPath, loadCredentials, plumEnv, requireCredentials, saveCredentials, storeCredentials, type Credentials } from './config.js';
 import * as emu from './emulator.js';
 import { iconProblem, isPlaceholderIcon } from './icon.js';
@@ -93,6 +94,31 @@ function normalizeBox(u: string): string {
   let s = u.trim();
   if (!/^https?:\/\//.test(s)) s = 'https://' + s;
   return s.replace(/\/+$/, '');
+}
+
+/**
+ * Plain http only to this computer (the emulator, a tunnel): anywhere else the
+ * pairing code and the developer token would cross the network in the clear.
+ */
+export function checkBoxTransport(box: string): void {
+  const u = new URL(box);
+  if (u.protocol === 'http:' && !isLoopbackHost(u.hostname)) {
+    throw new UsageError(
+      `${box}: plain http is only for 127.0.0.1 / localhost. Use the box's https address, e.g. https://pb-….plumbox.me ` +
+        '(on the same Wi-Fi: https://pb-…-lan.plumbox.me:8443), or its LAN address with --insecure to pin its certificate.',
+    );
+  }
+}
+
+/** --insecure: read and pin the box's certificate instead of trusting any (pin.ts). */
+async function pinFor(box: string, insecure: boolean): Promise<string | undefined> {
+  if (!insecure) return undefined;
+  if (!box.startsWith('https://')) throw new UsageError('--insecure pins an https certificate; it has no meaning for http://');
+  const fp = await fetchCertFingerprint(box);
+  console.log(`! --insecure: the box's certificate is not checked by a CA; pinning it instead.`);
+  console.log(`  SHA-256 ${formatFingerprint(fp)}`);
+  console.log('  Every later request to this box must present this certificate, or it is refused.');
+  return fp;
 }
 
 // ---- namespaces ----
@@ -226,10 +252,11 @@ export function normalizePairingCode(raw: string): string {
 async function cmdPair(a: Args) {
   const boxArg = a.pos[0];
   const env = plumEnv(str(a.flags, 'env'));
-  if (!boxArg) throw new UsageError(`pair <box-url>  e.g. plum-dev pair https://pb-1234.${env.boxDomain}  or  plum-dev pair 192.168.0.10:8443`);
+  if (!boxArg) throw new UsageError(`pair <box-url>  e.g. plum-dev pair https://pb-1234.${env.boxDomain}  or  plum-dev pair 192.168.0.10:8443 --insecure`);
   const box = normalizeBox(boxArg);
   checkBoxEnv(box, env);
-  if (a.flags.insecure) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  checkBoxTransport(box);
+  const pin = await pinFor(box, a.flags.insecure === true);
   const key = loadKey(keyPath());
   const name = str(a.flags, 'name', userInfo().username)!;
   // Pair for the namespace your apps live under: the store's, else the app in
@@ -241,18 +268,19 @@ async function cmdPair(a: Args) {
   if (!flagNs && !store && !manifestNamespace(process.cwd()) && !prev?.namespace) {
     console.log(`! pairing for ${namespace}, a guess from your user name. ${NAMESPACE_HELP}`);
   }
-  const begin = await api.pairBegin(box, formatPublicKey(key.pub), name, namespace);
+  const begin = await api.pairBegin(box, formatPublicKey(key.pub), name, namespace, pin);
   console.log(`pairing request sent to ${box} (kid ${begin.kid}, namespace ${namespace}, expires in ${Math.round(begin.expires_in / 60)} min)`);
   console.log(begin.hint);
   console.log(`Check that the request on the box shows kid ${begin.kid} before you give its code.`);
   const code = normalizePairingCode(str(a.flags, 'code') ?? (await ask(pairingCodePrompt(begin.code_length))));
-  const done = await api.pairConfirm(box, begin.pairing_id, code);
+  const done = await api.pairConfirm(box, begin.pairing_id, code, pin);
   if (!done.token) throw new Error('the box confirmed the key but issued no developer token; upgrade the box or use `plum-dev login --token`');
   // Keep the publisher token, its namespaces and the emulator session: pairing replaces only the box.
-  const { token_expires_at: _oldExpiry, ...prevCreds } = loadCredentials() ?? ({} as Partial<Credentials>);
+  const { token_expires_at: _oldExpiry, box_cert_sha256: _oldPin, ...prevCreds } = loadCredentials() ?? ({} as Partial<Credentials>);
   saveCredentials({
     ...prevCreds, box, token: done.token, kid: done.kid, namespace: done.namespace_prefix, paired_at: new Date().toISOString(),
     ...(done.token_expires_at ? { token_expires_at: done.token_expires_at } : {}),
+    ...(pin ? { box_cert_sha256: pin } : {}),
   } as Credentials);
   console.log(`paired: ${box} trusts ${done.kid} for apps under "${done.namespace_prefix}" (box trust level ${done.trust_level})`);
   if (done.token_expires_at) console.log(`the developer token works until ${done.token_expires_at}; after that, run plum-dev pair ${box} again`);
@@ -277,7 +305,10 @@ async function cmdLogin(a: Args) {
   const token = str(a.flags, 'token');
   if (!box || !token) throw new UsageError('login --box <url> --token <plum_pat_…>   (token needs the apps:install and apps:dev scopes)\n       login --publisher-token <plum_pub_…> [--store <url>]');
   checkBoxEnv(normalizeBox(box), plumEnv(str(a.flags, 'env')));
-  saveCredentials({ ...(loadCredentials() ?? {}), box: normalizeBox(box), token });
+  checkBoxTransport(normalizeBox(box));
+  const pin = await pinFor(normalizeBox(box), a.flags.insecure === true);
+  const { box_cert_sha256: _oldPin, token_expires_at: _oldExpiry, ...prev } = loadCredentials() ?? ({} as Partial<Credentials>);
+  saveCredentials({ ...prev, box: normalizeBox(box), token, ...(pin ? { box_cert_sha256: pin } : {}) } as Credentials);
   console.log(`credentials saved for ${normalizeBox(box)}`);
 }
 
@@ -718,7 +749,8 @@ const HELP = `plum-dev ${VERSION} — build, sign and install Plum Box apps on y
 
   keygen [--force]                       create publisher + recovery keys
   pair <box-url> [--name N] [--namespace dev.me.] [--code ABCD-2345] [--insecure]
-  login --box <url> --token <plum_pat_…>  |  login --publisher-token <plum_pub_…> [--store <url>]
+                                         --insecure: a LAN address without a matching certificate; pins it
+  login --box <url> --token <plum_pat_…> [--insecure]  |  login --publisher-token <plum_pub_…> [--store <url>]
   init <name> [--template panel|server-go] [--namespace dev.you.] [--id <app id>]
   validate [dir|.plu] [--allow-host-arch]
   package [dir] [-o out.plu] [--rotation rotation.json] [--no-recovery]

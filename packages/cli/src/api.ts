@@ -1,5 +1,11 @@
 // The handful of box and Plum Store endpoints the CLI talks to.
 import type { Credentials } from './config.js';
+import { pinnedFetch, type FetchLike } from './pin.js';
+
+/** fetch for a box: the global one, or one pinned to the certificate saved at pairing (pin.ts). */
+export function boxFetch(pin?: string): FetchLike {
+  return pin ? pinnedFetch(pin) : (input, init) => fetch(input, init);
+}
 
 /** Who answered: the developer's box (or the emulator) or Plum Store. */
 export type Origin = 'box' | 'store';
@@ -71,8 +77,8 @@ async function readError(r: Response, origin: Origin = 'box'): Promise<BoxError>
   return e;
 }
 
-export async function pairBegin(box: string, pubkey: string, name: string, namespace: string) {
-  const r = await fetch(new URL('/api/apps/publishers/pair', box), {
+export async function pairBegin(box: string, pubkey: string, name: string, namespace: string, pin?: string) {
+  const r = await boxFetch(pin)(new URL('/api/apps/publishers/pair', box), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pubkey, name, namespace_prefix: namespace }),
@@ -83,8 +89,8 @@ export async function pairBegin(box: string, pubkey: string, name: string, names
   return (await r.json()) as { pairing_id: string; kid: string; expires_in: number; hint: string; code_length?: number };
 }
 
-export async function pairConfirm(box: string, pairingId: string, code: string) {
-  const r = await fetch(new URL('/api/apps/publishers/pair/confirm', box), {
+export async function pairConfirm(box: string, pairingId: string, code: string, pin?: string) {
+  const r = await boxFetch(pin)(new URL('/api/apps/publishers/pair/confirm', box), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pairing_id: pairingId, code }),
@@ -112,36 +118,36 @@ export interface InstallResult {
 export async function install(c: Credentials, plu: Buffer, expectedAppId?: string): Promise<InstallResult> {
   const u = new URL('/api/apps/install', c.box);
   if (expectedAppId) u.searchParams.set('app_id', expectedAppId);
-  const r = await fetch(u, { method: 'POST', headers: { ...auth(c), 'Content-Type': 'application/zip' }, body: new Uint8Array(plu) });
+  const r = await boxFetch(c.box_cert_sha256)(u, { method: 'POST', headers: { ...auth(c), 'Content-Type': 'application/zip' }, body: new Uint8Array(plu) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as InstallResult;
 }
 
 export async function status(c: Credentials, appId: string) {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/status`, c.box), { headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/status`, c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as Record<string, unknown>;
 }
 
 export async function restart(c: Credentials, appId: string) {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/restart`, c.box), { method: 'POST', headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/restart`, c.box), { method: 'POST', headers: auth(c) });
   if (!r.ok) throw await readError(r);
 }
 
 export async function uninstall(c: Credentials, appId: string) {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/uninstall`, c.box), { method: 'POST', headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/uninstall`, c.box), { method: 'POST', headers: auth(c) });
   if (!r.ok) throw await readError(r);
 }
 
 export async function logs(c: Credentials, appId: string): Promise<string[]> {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/logs`, c.box), { headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/logs`, c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return ((await r.json()) as { lines: string[] }).lines;
 }
 
 /** Follows the app's log stream (SSE), calling onLine until aborted. */
 export async function followLogs(c: Credentials, appId: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/logs?follow=1`, c.box), { headers: auth(c), signal });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/logs?follow=1`, c.box), { headers: auth(c), signal });
   if (!r.ok) throw await readError(r);
   if (!r.body) return;
   const reader = r.body.getReader();
@@ -234,7 +240,7 @@ export async function removeTester(store: string, token: string, appId: string, 
 }
 
 export async function trust(c: Credentials) {
-  const r = await fetch(new URL('/api/apps/trust', c.box), { headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL('/api/apps/trust', c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as { level: number };
 }

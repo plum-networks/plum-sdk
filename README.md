@@ -117,8 +117,17 @@ production. `--port` moves it off 4040.
 
 ```bash
 plum-dev pair https://pb-1234.plumbox.me
-# or on the LAN:  plum-dev pair 192.168.0.10:8443 --insecure
+# on the same Wi-Fi, the box's LAN name (a proper certificate):
+#   plum-dev pair https://pb-1234-lan.plumbox.me:8443
+# by IP address, whose certificate cannot match: --insecure pins it
+#   plum-dev pair 192.168.0.10:8443 --insecure
 ```
+
+`--insecure` does not switch certificate checking off: the CLI prints the
+certificate's SHA-256, pins it in `credentials.json`, and refuses any other
+certificate on every later request to that box (a stand-in on the same Wi-Fi
+gets nothing). Plain `http://` is accepted only for `127.0.0.1` / `localhost`
+(the emulator).
 
 First the box owner opens Settings › Developer and presses **Accept pairing**:
 the box takes pairing requests for the next 10 minutes only (on a box that is

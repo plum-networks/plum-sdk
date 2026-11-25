@@ -21,6 +21,9 @@ export interface Credentials {
   // When the box's developer token stops working (newer boxes: 90 days after
   // pairing). Absent for a box that issues tokens without an end.
   token_expires_at?: string;
+  // `pair --insecure` / `login --insecure`: the SHA-256 of the box's TLS
+  // certificate, pinned (pin.ts). Every request to the box must present it.
+  box_cert_sha256?: string;
   // Plum Store publishing (plum-dev publish): a publisher token from the
   // developer console (developer.plum.im › CLI tokens), never the box token.
   store?: string;
