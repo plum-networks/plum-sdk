@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -100,5 +101,49 @@ func TestNewRequiresSupervisor(t *testing.T) {
 	t.Setenv("PLUM_CTL_SOCKET", "")
 	if _, err := New(); err == nil {
 		t.Fatal("New without PLUM_CTL_SOCKET should fail")
+	}
+}
+
+// PS-01 (SDK side): a symbolic link, or a folder holding one, is never sent
+// to core for publishing; ordinary files and folders still are.
+func TestPublishRefusesSymlinks(t *testing.T) {
+	c, mux := fakeCore(t)
+	calls := 0
+	mux.HandleFunc("/files/publish", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	data := t.TempDir()
+	t.Setenv("PLUM_APP_DATA_DIR", data)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.Symlink("/etc", filepath.Join(data, "x")))
+	must(os.MkdirAll(filepath.Join(data, "dir", "sub"), 0o755))
+	must(os.WriteFile(filepath.Join(data, "dir", "sub", "a.txt"), []byte("a"), 0o644))
+	must(os.Symlink("/etc/passwd", filepath.Join(data, "dir", "sub", "link")))
+	must(os.MkdirAll(filepath.Join(data, "ok", "sub"), 0o755))
+	must(os.WriteFile(filepath.Join(data, "ok", "sub", "a.txt"), []byte("a"), 0o644))
+	must(os.WriteFile(filepath.Join(data, "file.bin"), []byte("b"), 0o644))
+
+	ctx := context.Background()
+	for _, src := range []string{"x", "dir"} {
+		if err := c.PublishContext(ctx, Downloads, src, src); !errors.Is(err, ErrNotPublishable) {
+			t.Fatalf("publish %s = %v, want ErrNotPublishable", src, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("core was asked %d times", calls)
+	}
+	for _, src := range []string{"ok", "file.bin"} {
+		if err := c.PublishContext(ctx, Downloads, src, src); err != nil {
+			t.Fatalf("publish %s = %v", src, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
 	}
 }
