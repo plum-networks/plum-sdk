@@ -8,6 +8,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { b64url, formatPublicKey, kid, parsePublicKey, PURPOSE_PUBLISHER, PURPOSE_PUBLISHER_DIGEST, signPayload, verifyPayload, type PublisherKey, type Rotation } from './keys.js';
 import { iconProblem } from './icon.js';
+import type { RemoteSigner } from './kms.js';
 import { checkElf, MAX_BUNDLE_FILES, MAX_ENTRY_BYTES, MAX_PLU_BYTES, validateManifest, type Manifest, type Problem } from './manifest.js';
 import { readZip, writeZip, type ZipEntry } from './zip.js';
 
@@ -43,7 +44,10 @@ function byPathBytes(a: ZipEntry, b: ZipEntry): number {
 }
 
 export interface SignOptions {
-  key: PublisherKey;
+  /** Your key file (signs the v1 form). */
+  key?: PublisherKey;
+  /** Or a key held in KMS (signs the digest form; see kms.ts). */
+  remote?: RemoteSigner;
   recoveryPub?: Buffer;
   rotation?: Rotation;
 }
@@ -94,10 +98,22 @@ export function signBundle(entries: ZipEntry[], opts: SignOptions): Buffer {
   const files = entries.filter((e) => !e.name.startsWith(META_DIR)).sort(byPathBytes);
   const hashes = files.map((e) => `${createHash('sha256').update(e.data).digest('hex')}  ${e.name}\n`);
   const manifest = Buffer.from(hashes.join(''), 'utf8');
-  const sig = signPayload(opts.key, PURPOSE_PUBLISHER, manifest);
+  let pub: Buffer;
+  let sig: Buffer;
+  if (opts.remote) {
+    // A key in KMS: the digest form, so the message fits KMS's 4096-byte limit.
+    const digest = Buffer.from(createHash('sha256').update(manifest).digest('hex'), 'utf8');
+    pub = opts.remote.pub;
+    sig = opts.remote.sign(Buffer.concat([Buffer.from(PURPOSE_PUBLISHER_DIGEST + '\n', 'utf8'), digest]));
+    if (!verifyPayload(pub, PURPOSE_PUBLISHER_DIGEST, digest, sig)) throw new Error('the KMS signature does not verify against the key\'s public half');
+  } else {
+    if (!opts.key) throw new Error('no signing key');
+    pub = opts.key.pub;
+    sig = signPayload(opts.key, PURPOSE_PUBLISHER, manifest);
+  }
   const meta: ZipEntry[] = [
     { name: META_MANIFEST, data: manifest },
-    { name: META_PUBLISHER, data: Buffer.from(formatPublicKey(opts.key.pub) + '\n') },
+    { name: META_PUBLISHER, data: Buffer.from(formatPublicKey(pub) + '\n') },
     { name: META_SIGNATURE, data: Buffer.from(b64url.encode(sig) + '\n') },
   ];
   if (opts.recoveryPub) meta.push({ name: META_RECOVERY, data: Buffer.from(formatPublicKey(opts.recoveryPub) + '\n') });

@@ -7,7 +7,7 @@
 //   init <name> [--template panel|server-go] [--id <app id>]
 //   validate [dir|.plu]          the box's manifest/bundle rules, locally
 //   package [dir] [-o out.plu]   deterministic, signed .plu
-//   sign <in.plu> [-o out.plu]   re-sign an existing bundle with your key
+//   sign <in.plu> [-o out.plu] [--kms-key <arn|alias>]   re-sign an existing bundle with your key (or a KMS key)
 //   inspect <.plu>               who signed it, what it covers, does it verify
 //   build [dir]                  cross-build the service for the box (arm64)
 //   push [dir|.plu] [--logs] [--watch]  sign + install on the paired box
@@ -35,6 +35,7 @@ import * as emu from './emulator.js';
 import { iconProblem, isPlaceholderIcon } from './icon.js';
 import { scaffold, type Template } from './init.js';
 import { openEscrow, sealEscrow } from './escrow.js';
+import { kmsSigner } from './kms.js';
 import { formatPublicKey, generateKey, kid, loadKey, makeRotation, parsePublicKey, saveKey, type Rotation } from './keys.js';
 import type { Manifest, Problem } from './manifest.js';
 import { startServe } from './serve.js';
@@ -194,10 +195,11 @@ function loadSource(target: string): { entries: ZipEntry[]; isPlu: boolean } {
 }
 
 function signOptions(flags: Record<string, string | true>): SignOptions {
-  const key = loadKey(keyPath());
-  const o: SignOptions = { key };
+  const kmsKey = str(flags, 'kms-key');
+  const o: SignOptions = kmsKey ? { remote: kmsSigner(kmsKey) } : { key: loadKey(keyPath()) };
   const recPubPath = join(configDir(), 'recovery.pub');
-  if (!flags['no-recovery'] && existsSync(recPubPath)) o.recoveryPub = parsePublicKey(readFileSync(recPubPath, 'utf8'));
+  // A KMS key carries no recovery key: KMS does not lose keys.
+  if (!kmsKey && !flags['no-recovery'] && existsSync(recPubPath)) o.recoveryPub = parsePublicKey(readFileSync(recPubPath, 'utf8'));
   const rot = str(flags, 'rotation');
   if (rot) o.rotation = JSON.parse(readFileSync(rot, 'utf8')) as Rotation;
   return o;
