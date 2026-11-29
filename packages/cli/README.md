@@ -50,9 +50,9 @@ per line). `node_modules`, `.git`, dotfiles and `META/` are always skipped.
 
 1. The zip must carry a publisher signature over every file (`META/`). Unsigned
    bundles are refused at every trust level.
-2. The signing key must be trusted by the owner: the store's countersign
-   (published apps), a paired developer key (yours, for your namespace), or, if
-   the owner opted into it, any signed publisher.
+2. The bundle must come from where the owner allows: the store (the default,
+   like a phone), a paired developer key (yours, for your namespace — what
+   `push` uses), or, if the owner opted into it, any signed publisher.
 3. Updates must come from the same key as the installed version, or carry a
    rotation record signed by the old key or the recovery key.
 4. `server.bin` must be an arm64 ELF.

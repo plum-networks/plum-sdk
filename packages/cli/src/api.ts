@@ -112,7 +112,6 @@ export interface InstallResult {
   name: string;
   url: string;
   publisher_kid: string;
-  countersign_kind: string;
 }
 
 export async function install(c: Credentials, plu: Buffer, expectedAppId?: string): Promise<InstallResult> {
@@ -178,7 +177,6 @@ export interface PublishResult {
   /** The key you signed the upload with, when Plum signed the bundle with the app key. */
   upload_kid?: string | null;
   signed_by_plum?: boolean;
-  countersign_kind?: string;
   rotated?: boolean;
 }
 

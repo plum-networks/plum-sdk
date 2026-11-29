@@ -355,7 +355,7 @@ async function cmdPublish(a: Args) {
     ? `uploaded with your key ${r.upload_kid}, signed by Plum with the app key ${r.publisher_kid ?? '?'}`
     : `signed by ${r.publisher_kid ?? '?'}`;
   if (channel === 'beta') console.log(`${signedBy}; live now for your beta boxes (plum-dev testers ${r.app_id})`);
-  else console.log(`${signedBy}; store countersign ${r.countersign_kind ?? 'none'} — a reviewer publishes it, you get mail either way`);
+  else console.log(`${signedBy}; a reviewer publishes it, you get mail either way`);
 }
 
 /** A token from --token / PLUM_PUBLISHER_TOKEN / login, else — inside GitHub Actions — one traded for the job's OIDC token. */
@@ -595,7 +595,7 @@ async function pushOnce(target: string, a: Args) {
     );
   }
   const r = await api.install(c, plu, appId);
-  console.log(`installed ${r.app_id} ${r.version} on ${c.box}  →  ${c.box}${r.url}${r.countersign_kind ? '' : '   (developer build: signed by ' + r.publisher_kid + ', no store countersign)'}`);
+  console.log(`installed ${r.app_id} ${r.version} on ${c.box}  →  ${c.box}${r.url}   (developer build: signed by ${r.publisher_kid}, not from the store)`);
   return { c, manifest };
 }
 
