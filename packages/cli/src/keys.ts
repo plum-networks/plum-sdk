@@ -7,6 +7,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname } from 'node:path';
 
 export const PURPOSE_PUBLISHER = 'plum-publisher-v1';
+/**
+ * The publisher signature over the SHA-256 (hex) of MANIFEST instead of
+ * MANIFEST itself — what Plum's KMS-held app keys sign (KMS takes at most
+ * 4096 bytes). A bundle downloaded from Plum Store carries this form; your
+ * own key keeps signing v1. Same as plum-box-core trust.PurposePublisherDigest.
+ */
+export const PURPOSE_PUBLISHER_DIGEST = 'plum-publisher-v2';
 export const PURPOSE_ROTATION = 'plum-rotation-v1';
 const KEY_FILE_PREFIX = 'plum-key-v1\n';
 
@@ -106,8 +113,12 @@ function rotationPayload(r: Omit<Rotation, 'sig'>): Buffer {
   );
 }
 
-/** Builds a rotation record moving appId from oldPub to the new key. */
-export function makeRotation(appId: string, oldPub: Buffer, newKey: PublisherKey, signer: PublisherKey, mode: 'old' | 'recovery'): Rotation {
+/**
+ * Builds a rotation record moving appId from oldPub to the new key. Only the
+ * new key's public half is needed — for `plum-dev handover` it is Plum's app
+ * key, which never leaves KMS.
+ */
+export function makeRotation(appId: string, oldPub: Buffer, newKey: { pub: Buffer }, signer: PublisherKey, mode: 'old' | 'recovery'): Rotation {
   const base: Omit<Rotation, 'sig'> = {
     app_id: appId,
     old_pub: formatPublicKey(oldPub),

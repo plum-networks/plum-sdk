@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { b64url, formatPublicKey, kid, parsePublicKey, PURPOSE_PUBLISHER, signPayload, verifyPayload, type PublisherKey, type Rotation } from './keys.js';
+import { b64url, formatPublicKey, kid, parsePublicKey, PURPOSE_PUBLISHER, PURPOSE_PUBLISHER_DIGEST, signPayload, verifyPayload, type PublisherKey, type Rotation } from './keys.js';
 import { iconProblem } from './icon.js';
 import { checkElf, MAX_BUNDLE_FILES, MAX_ENTRY_BYTES, MAX_PLU_BYTES, validateManifest, type Manifest, type Problem } from './manifest.js';
 import { readZip, writeZip, type ZipEntry } from './zip.js';
@@ -123,7 +123,9 @@ export function inspectPlu(plu: Buffer): { publisher?: string; recovery?: string
 }
 
 /** Verifies a .plu the way the box does (signature + exact file coverage). */
-export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: string; files: number } | { ok: false; reason: string } {
+export function verifyPlu(
+  plu: Buffer,
+): { ok: true; publisher: string; kid: string; files: number; form: 'v1' | 'v2' } | { ok: false; reason: string } {
   const entries = readZip(plu);
   const meta = new Map(entries.filter((e) => e.name.startsWith(META_DIR)).map((e) => [e.name, e.data]));
   const files = new Map(entries.filter((e) => !e.name.startsWith(META_DIR)).map((e) => [e.name, e.data]));
@@ -138,9 +140,14 @@ export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: stri
   } catch (e) {
     return { ok: false, reason: (e as Error).message };
   }
-  if (!verifyPayload(pub, PURPOSE_PUBLISHER, man, b64url.decode(sig.toString('utf8').trim()))) {
-    return { ok: false, reason: 'publisher signature does not verify' };
-  }
+  const sigRaw = b64url.decode(sig.toString('utf8').trim());
+  const digest = Buffer.from(createHash('sha256').update(man).digest('hex'), 'utf8');
+  const form = verifyPayload(pub, PURPOSE_PUBLISHER, man, sigRaw)
+    ? 'v1'
+    : verifyPayload(pub, PURPOSE_PUBLISHER_DIGEST, digest, sigRaw)
+      ? 'v2'
+      : '';
+  if (!form) return { ok: false, reason: 'publisher signature does not verify' };
   const listed = new Map<string, string>();
   for (const line of man.toString('utf8').split('\n')) {
     if (!line) continue;
@@ -153,7 +160,7 @@ export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: stri
   for (const [p, want] of listed) {
     if (createHash('sha256').update(files.get(p)!).digest('hex') !== want) return { ok: false, reason: `"${p}" does not match its listed hash` };
   }
-  return { ok: true, publisher: formatPublicKey(pub), kid: kid(pub), files: files.size };
+  return { ok: true, publisher: formatPublicKey(pub), kid: kid(pub), files: files.size, form };
 }
 
 

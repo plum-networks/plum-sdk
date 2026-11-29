@@ -175,6 +175,9 @@ export interface PublishResult {
   status: string;
   created_app: boolean;
   publisher_kid?: string;
+  /** The key you signed the upload with, when Plum signed the bundle with the app key. */
+  upload_kid?: string | null;
+  signed_by_plum?: boolean;
   countersign_kind?: string;
   rotated?: boolean;
 }
@@ -243,4 +246,66 @@ export async function trust(c: Credentials) {
   const r = await boxFetch(c.box_cert_sha256)(new URL('/api/apps/trust', c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as { level: number };
+}
+
+/** How Plum Store signs one app (Play App Signing style; plum-store app/app_signing.py). */
+export interface AppSigning {
+  app_id: string;
+  signed_by_plum: boolean;
+  current_kid: string | null;
+  current_pub: string | null;
+  mode: 'store' | 'direct' | null;
+  state: 'pending' | 'active' | null;
+  app_key_kid?: string;
+  app_key_pub?: string;
+  rotation_needed?: boolean;
+}
+
+export async function appSigning(store: string, token: string, appId: string, start = false): Promise<AppSigning> {
+  const r = await fetch(new URL(`/v1/publisher/apps/${encodeURIComponent(appId)}/app-signing`, store), {
+    method: start ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!r.ok) throw await readError(r, 'store');
+  return (await r.json()) as AppSigning;
+}
+
+export async function putAppSigningRotation(store: string, token: string, appId: string, record: unknown): Promise<AppSigning> {
+  const r = await fetch(new URL(`/v1/publisher/apps/${encodeURIComponent(appId)}/app-signing/rotation`, store), {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ record }),
+  });
+  if (!r.ok) throw await readError(r, 'store');
+  return (await r.json()) as AppSigning;
+}
+
+/** Audience the store expects on a GitHub OIDC token (plum-store PLUM_STORE_OIDC_AUDIENCE). */
+export const GITHUB_OIDC_AUDIENCE = 'plum-store';
+
+/**
+ * In a GitHub Actions job with `permissions: id-token: write`: asks GitHub for
+ * an OIDC token and trades it at the store for a 15-minute publisher token
+ * limited to the apps connected to this workflow (developer.plum.im › app ›
+ * GitHub). Returns null outside such a job.
+ */
+export async function githubPublisherToken(store: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const url = env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const bearer = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!url || !bearer) return null;
+  const u = new URL(url);
+  u.searchParams.set('audience', GITHUB_OIDC_AUDIENCE);
+  const g = await fetch(u, { headers: { Authorization: `Bearer ${bearer}`, Accept: 'application/json' } });
+  if (!g.ok) throw new Error(`GitHub would not issue an OIDC token (${g.status}) — does the job have permissions: id-token: write?`);
+  const { value } = (await g.json()) as { value?: string };
+  if (!value) throw new Error('GitHub returned no OIDC token');
+  const r = await fetch(new URL('/v1/oidc/github', store), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: value }),
+  });
+  if (!r.ok) throw await readError(r, 'store');
+  const j = (await r.json()) as { token?: string };
+  if (!j.token) throw new Error('the store returned no token');
+  return j.token;
 }

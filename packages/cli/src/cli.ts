@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // plum-dev — the `adb install` / Xcode Run of Plum Box apps.
 //
-//   keygen                       publisher key + recovery key (once)
+//   keygen                       your key (+ recovery key, once): signs what you push and upload
 //   pair <box> [--name] [--namespace] [--code]   trust this key on your own box
 //   login --box <url> --token <pat>     use an existing developer token
 //   init <name> [--template panel|server-go] [--id <app id>]
@@ -16,6 +16,8 @@
 //   serve [dir] [--port 4040] [--service http://127.0.0.1:8080]
 //   rotate --app-id <id> (--old <key> | --recovery <key> --old-pub <ed25519:…>) [-o rotation.json]
 //   publish [dir|.plu] [--store URL] [--token plum_pub_…] [--channel beta] [--icon png]   upload to Plum Store
+//                                (in GitHub Actions with id-token: write, no token needed — connect the workflow in the console)
+//   handover <app-id> [--recovery <key>]   let Plum sign an app you published before (once)
 //   testers <app-id> [list|add <serial>|rm <serial>]      who gets the beta channel
 //   escrow (seal [-o file] | open <file>)                  passphrase-encrypted key backup for the console
 //   whoami
@@ -38,7 +40,7 @@ import type { Manifest, Problem } from './manifest.js';
 import { startServe } from './serve.js';
 import { readZip, type ZipEntry } from './zip.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const BOOLEAN_FLAGS = new Set([
   'force', 'follow', 'f', 'logs', 'watch', 'json', 'allow-host-arch', 'insecure', 'help', 'h', 'version', 'v',
   'print-recovery', 'recovery-key', 'native', 'docker', 'no-docker', 'build', 'no-build', 'pull', 'volumes',
@@ -316,7 +318,7 @@ async function cmdPublish(a: Args) {
   const target = a.pos[0] ?? '.';
   const channel = str(a.flags, 'channel', 'public')!;
   if (channel !== 'public' && channel !== 'beta') throw new UsageError('publish --channel public|beta');
-  const { store, token } = storeCredentials({ store: str(a.flags, 'store'), token: str(a.flags, 'token') });
+  const { store, token } = await publishCredentials(a);
   const { plu, manifest } = buildSigned(target, a.flags);
 
   // The id has to be under a namespace you own; say so before uploading 50 MB.
@@ -344,8 +346,60 @@ async function cmdPublish(a: Args) {
 
   const r = await api.publish(store, token, plu, `${manifest.id}-${manifest.version}.plu`, channel, icon);
   console.log(`uploaded ${r.app_id} ${r.version} to ${store} (${channel}): ${r.status}${r.created_app ? ' (new app)' : ''}${r.rotated ? ', key rotation accepted' : ''}`);
-  if (channel === 'beta') console.log(`signed by ${r.publisher_kid ?? '?'}; live now for your beta boxes (plum-dev testers ${r.app_id})`);
-  else console.log(`signed by ${r.publisher_kid ?? '?'}; store countersign ${r.countersign_kind ?? 'none'} — a reviewer publishes it, you get mail either way`);
+  const signedBy = r.signed_by_plum && r.upload_kid
+    ? `uploaded with your key ${r.upload_kid}, signed by Plum with the app key ${r.publisher_kid ?? '?'}`
+    : `signed by ${r.publisher_kid ?? '?'}`;
+  if (channel === 'beta') console.log(`${signedBy}; live now for your beta boxes (plum-dev testers ${r.app_id})`);
+  else console.log(`${signedBy}; store countersign ${r.countersign_kind ?? 'none'} — a reviewer publishes it, you get mail either way`);
+}
+
+/** A token from --token / PLUM_PUBLISHER_TOKEN / login, else — inside GitHub Actions — one traded for the job's OIDC token. */
+async function publishCredentials(a: Args): Promise<{ store: string; token: string }> {
+  try {
+    return storeCredentials({ store: str(a.flags, 'store'), token: str(a.flags, 'token') });
+  } catch (e) {
+    const store = (str(a.flags, 'store') || process.env.PLUM_STORE_URL || loadCredentials()?.store || 'https://store.plum.im').replace(/\/+$/, '');
+    const token = await api.githubPublisherToken(store);
+    if (!token) throw e;
+    console.log('using a short-lived token from this GitHub Actions run (trusted publishing)');
+    return { store, token };
+  }
+}
+
+async function cmdHandover(a: Args) {
+  const appId = a.pos[0];
+  if (!appId) throw new UsageError('handover <app-id> [--recovery <recovery.key>] [--key <your.key>]');
+  const { store, token } = storeCredentials({ store: str(a.flags, 'store'), token: str(a.flags, 'token') });
+  let st = await api.appSigning(store, token, appId);
+  if (st.state === 'active') {
+    console.log(`${appId} is already signed by Plum (app key ${st.app_key_kid}). Keep uploading with your key as before.`);
+    return;
+  }
+  if (st.mode === null) st = await api.appSigning(store, token, appId, true);
+  if (st.state === 'active') {
+    console.log(`${appId} is now signed by Plum (app key ${st.app_key_kid}); no box had it yet, so nothing else is needed.`);
+    return;
+  }
+  if (!st.app_key_pub || !st.current_kid) throw new Error('the store did not return the app key');
+  // Boxes trust the key the app was last published with; that key (or its recovery key) signs the move once.
+  const recovery = str(a.flags, 'recovery');
+  const own = loadKey(str(a.flags, 'key') ?? keyPath());
+  let rot: Rotation;
+  if (recovery) {
+    if (!st.current_pub) throw new Error('the store does not know the full current key; sign with --key <the key the app was published with>');
+    rot = makeRotation(appId, parsePublicKey(st.current_pub), { pub: parsePublicKey(st.app_key_pub) }, loadKey(recovery), 'recovery');
+  } else {
+    if (kid(own.pub) !== st.current_kid) {
+      throw new Error(
+        `${appId} was last published with ${st.current_kid}, but this key is ${kid(own.pub)}.\n` +
+          '  Run it where that key is (--key <file>), or sign with its recovery key: --recovery <recovery.key>.',
+      );
+    }
+    rot = makeRotation(appId, own.pub, { pub: parsePublicKey(st.app_key_pub) }, own, 'old');
+  }
+  const done = await api.putAppSigningRotation(store, token, appId, rot);
+  console.log(`${appId}: boxes move from ${st.current_kid} to Plum's app key ${done.app_key_kid} with the next version.`);
+  console.log('Keep uploading with your own key (plum-dev publish). If you lose it, add a new one at developer.plum.im › Keys.');
 }
 
 async function cmdTesters(a: Args) {
@@ -478,7 +532,7 @@ async function cmdInspect(a: Args) {
   if (a.flags.json) { console.log(JSON.stringify({ ...info, verify: v }, null, 2)); return; }
   console.log(`publisher  ${info.publisher ?? '(unsigned)'}${info.publisher ? '  kid ' + kid(parsePublicKey(info.publisher)) : ''}`);
   if (info.recovery) console.log(`recovery   ${info.recovery}  kid ${kid(parsePublicKey(info.recovery))}`);
-  console.log(`signature  ${v.ok ? 'verifies' : v.reason}`);
+  console.log(`signature  ${v.ok ? (v.form === 'v2' ? 'verifies (signed by Plum with the app key)' : 'verifies') : v.reason}`);
   console.log(`files      ${info.files.length}`);
   for (const f of info.files) console.log(`  ${f}`);
 }
@@ -795,7 +849,7 @@ export async function main(argv: string[]): Promise<void> {
     keygen: cmdKeygen, pair: cmdPair, login: cmdLogin, init: cmdInit, validate: cmdValidate, package: cmdPackage, sign: cmdSign,
     inspect: cmdInspect, build: cmdBuild, push: cmdPush, logs: cmdLogs, status: cmdStatus, restart: cmdRestart, uninstall: cmdUninstall,
     serve: cmdServe, rotate: cmdRotate, whoami: cmdWhoami, publish: cmdPublish, testers: cmdTesters, escrow: cmdEscrow,
-    emulator: cmdEmulator,
+    emulator: cmdEmulator, handover: cmdHandover,
   };
   const fn = commands[a.cmd];
   if (!fn) throw new UsageError(`unknown command "${a.cmd}"\n\n${HELP}`);
@@ -811,7 +865,13 @@ export function errorHint(e: api.BoxError): string | undefined {
     case 'namespace_required':
       return `the app id must be under a namespace you own — plum-dev whoami shows yours (developer.plum.im/namespaces)`;
     case 'key_not_registered':
-      return 'register this key in the console first (developer.plum.im/keys); plum-dev whoami prints its public line';
+      return 'register this key in the console first (developer.plum.im/keys); plum-dev whoami prints its public line. A second key starts 48 hours after you add it';
+    case 'not_connected':
+      return 'connect this workflow to the app in the console (developer.plum.im › your app › GitHub): owner, repository, workflow file name';
+    case 'token_app_scope':
+      return 'this GitHub workflow is connected to other apps; connect it to this one too (developer.plum.im › your app › GitHub)';
+    case 'signed_by_plum':
+      return 'Plum signs this app; a lost key is replaced at developer.plum.im/keys (no rotation needed)';
     case 'publisher_untrusted':
       return 'the box trusts this key only for the namespace you paired with (plum-dev whoami) — change "id" in manifest.json, or pair again with --namespace';
     case 'version_exists':

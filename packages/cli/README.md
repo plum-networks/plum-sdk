@@ -7,7 +7,7 @@ nothing unsigned ever runs on a real box.
 
 ```
 npm i -g @plumbox/dev
-plum-dev keygen                      # once: publisher key + recovery key
+plum-dev keygen                      # once: your upload key + recovery key
 plum-dev pair https://pb-1234.plumbox.me   # the owner presses "Accept pairing" and reads the code off the box
 plum-dev init hello --template server-go
 cd hello && plum-dev build           # cross-compile the service for the box (arm64)
@@ -33,6 +33,11 @@ plum-dev push --logs                 # sign → install → follow the service l
 | `serve [dir] [--port 4040] [--service URL]` | Runs a panel on your laptop: static files under `/apps/<id>/`, the mock SDK at `/apps/runtime/plum-sdk.js`, and `/apps/<id>/svc/*` proxied to `--service` with the same `X-Plum-*` identity headers the box injects. |
 | `rotate --app-id <id> (--old <key> \| --recovery <key> --old-pub <pub>)` | Writes a signed rotation record so boxes accept a new key for an app you already shipped. Include it with `package --rotation`. |
 | `publish [dir\|.plu] [--store URL] [--token plum_pub_…] [--channel beta] [--icon png]` | Signs (like `package`) and uploads to Plum Store with a publisher token from developer.plum.im › CLI tokens (`login --publisher-token …` saves it; `PLUM_PUBLISHER_TOKEN` works too). It checks first that the app id is under a namespace you own. The icon a new app needs comes from `manifest.icon` in the bundle or `--icon`. The store verifies the signature against your registered key and queues the version for review; `--channel beta` skips review and goes straight to your beta boxes. A refusal prints the store's code and reason and the next step. |
+| `handover <app-id> [--recovery <key>] [--key <file>]` | Once per app you published before Plum signed apps: Plum makes the app's key in KMS, and your current key (or its recovery key) signs the move. From the next version boxes trust Plum's app key; you keep uploading with your own key. |
+
+**How signing works (Plum app signing, like Google Play).** The key you make with `keygen` is your *upload key*: it proves an upload came from you. Plum Store checks it, then signs the bundle boxes download with the app's own key, which Plum keeps in AWS KMS (`inspect` on a downloaded bundle says "signed by Plum with the app key"). Lose your key and you add a new one at developer.plum.im › Keys — a second key starts 48 hours after you add it, and nothing changes on any box. Apps you published before keep your key until you run `handover`.
+
+**From GitHub Actions without a token.** Connect the workflow to the app at developer.plum.im › your app › GitHub (owner, repository, workflow file name, optionally an environment). In that workflow, give the job `permissions: id-token: write` and run `plum-dev publish` with your upload key (write the secret to a file and point `PLUM_DEV_KEY` at it — plum-publish-action does this) and no `PLUM_PUBLISHER_TOKEN`: the CLI trades the run's GitHub OIDC token for a 15-minute token that can publish only the connected apps.
 | `testers <app-id> [list \| add <serial> \| rm <serial>]` | Which boxes receive the app's beta channel. |
 | `escrow seal [--recovery-key] [-o blob.txt]` / `escrow open <blob.txt>` | Encrypts the key file with a passphrase (scrypt + AES-256-GCM) for the console's escrow, and restores it. The store never sees the passphrase. |
 | `whoami` | Config dir, key, paired box. |
