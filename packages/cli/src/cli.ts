@@ -326,6 +326,9 @@ async function cmdPublish(a: Args) {
   // The id has to be under a namespace you own; say so before uploading 50 MB.
   let owned = loadCredentials()?.store_namespaces;
   if (!owned?.some((ns) => underNamespace(manifest.id, ns))) owned = (await refreshStoreNamespaces(store, token)) ?? undefined;
+  // An app you already have in the store is yours whatever its namespace (Plum's own im.plum.* apps
+  // belong to an account that owns no namespace for them).
+  if (owned && !owned.some((ns) => underNamespace(manifest.id, ns)) && (await api.myAppIds(store, token).catch(() => [] as string[])).includes(manifest.id)) owned = undefined;
   if (owned && !owned.some((ns) => underNamespace(manifest.id, ns))) {
     throw new Error(
       `"${manifest.id}" is not under a namespace you own in Plum Store (${owned.length ? owned.join(', ') : 'none yet'}).\n` +

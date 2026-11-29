@@ -204,6 +204,14 @@ export async function publish(
   return (await r.json()) as PublishResult;
 }
 
+/** The ids of the apps this publisher already has in Plum Store. */
+export async function myAppIds(store: string, token: string): Promise<string[]> {
+  const r = await fetch(new URL('/v1/publisher/apps', store), { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok) throw await readError(r, 'store');
+  const j = (await r.json()) as { app_id?: string }[];
+  return (Array.isArray(j) ? j : []).map((a) => String(a.app_id ?? '')).filter(Boolean);
+}
+
 /** The app-id namespaces this publisher owns in Plum Store, e.g. ["dev.jan"]. */
 export async function storeNamespaces(store: string, token: string): Promise<string[]> {
   const r = await fetch(new URL('/v1/publisher/namespaces', store), { headers: { Authorization: `Bearer ${token}` } });
