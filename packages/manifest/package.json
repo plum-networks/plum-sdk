@@ -1,6 +1,6 @@
 {
   "name": "@plumbox/manifest",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "JSON Schema for the Plum Box app manifest (manifest.json) — the single source of truth shared by the plum-dev CLI, the Plum Store upload checks and the box installer.",
   "license": "MIT",
   "keywords": [
