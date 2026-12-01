@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { verifyPlu } from '../src/bundle.js';
-import { main } from '../src/cli.js';
+import type { BoxError } from '../src/api.js';
+import { errorHint, main, normalizePairingCode, pairingCodePrompt } from '../src/cli.js';
 
 interface Seen {
   method: string;
@@ -43,10 +44,21 @@ beforeAll(async () => {
     if (u.pathname === '/api/apps/publishers/pair' && req.method === 'POST') {
       const b = JSON.parse(body.toString()) as { pubkey: string; name: string; namespace_prefix: string };
       if (!b.pubkey.startsWith('ed25519:')) return json(400, { error: 'bad_request', message: 'pubkey' });
+      // A newer box (CA-1): pairing needs the owner's 10-minute window, and the code is 8 characters.
+      if (b.name === 'closed') return json(403, { error: 'pairing_closed', message: 'Pairing is closed on this box. Ask the owner to open Settings › Developer and press "Accept pairing", then run this again within 10 minutes.' });
+      if (b.name === 'new') return json(200, { pairing_id: 'pr_8', kid: 'pub-deadbeefdeadbeef', expires_in: 300, code_length: 8, hint: 'Ask the box owner for the 8-character code shown in Settings › Developer › Pairing requests.' });
       return json(200, { pairing_id: 'pr_1', kid: 'pub-deadbeefdeadbeef', expires_in: 300, hint: 'Ask the box owner for the code shown in Settings › Developer › Pairing requests.' });
     }
     if (u.pathname === '/api/apps/publishers/pair/confirm' && req.method === 'POST') {
       const b = JSON.parse(body.toString()) as { pairing_id: string; code: string };
+      if (b.pairing_id === 'pr_8') {
+        if (b.code === 'LOCKME23') {
+          res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '3540' });
+          return res.end(JSON.stringify({ error: 'pairing_locked', message: 'Too many wrong codes. Pairing is locked for an hour.', retry_after: 3540 }));
+        }
+        if (b.code !== 'ABCD2345') return json(403, { error: 'pairing_failed', message: 'wrong code' });
+        return json(200, { ok: true, kid: 'pub-deadbeefdeadbeef', namespace_prefix: 'dev.tester.', trust_level: 2, token: TOKEN, token_id: 'tok_8', token_expires_at: '2027-02-23T05:00:00Z' });
+      }
       if (b.pairing_id !== 'pr_1' || b.code !== '424242') return json(403, { error: 'pairing_code_invalid', message: 'wrong code' });
       return json(200, { ok: true, kid: 'pub-deadbeefdeadbeef', namespace_prefix: 'dev.tester.', trust_level: 2, token: TOKEN, token_id: 'tok_1' });
     }
@@ -107,6 +119,28 @@ describe('plum-dev against a fake box', () => {
 
   it('a wrong code is reported as the box error', async () => {
     await expect(run('pair', box, '--code', '000000')).rejects.toMatchObject({ status: 403, code: 'pairing_code_invalid' });
+  });
+
+  it('a newer box: an 8-character code typed with a dash and in lower case, and a token that expires', async () => {
+    const out = await run('pair', box, '--name', 'new', '--namespace', 'dev.tester.', '--code', 'abcd-2345');
+    expect(out).toContain('kid pub-deadbeefdeadbeef');
+    expect(out).toContain('works until 2027-02-23T05:00:00Z');
+    const confirm = seen.filter((s) => s.url === '/api/apps/publishers/pair/confirm').pop()!;
+    expect(JSON.parse(confirm.body.toString())).toMatchObject({ pairing_id: 'pr_8', code: 'ABCD2345' });
+    const creds = JSON.parse(readFileSync(join(home, 'credentials.json'), 'utf8')) as { token: string; token_expires_at?: string };
+    expect(creds).toMatchObject({ token: TOKEN, token_expires_at: '2027-02-23T05:00:00Z' });
+    // An older box issues no expiry: pairing with it drops the old date.
+    await run('pair', box, '--name', 'Tester', '--namespace', 'dev.tester.', '--code', '424 242');
+    expect((JSON.parse(readFileSync(join(home, 'credentials.json'), 'utf8')) as { token_expires_at?: string }).token_expires_at).toBeUndefined();
+  });
+
+  it('a closed pairing window and a locked box come back with what to do', async () => {
+    const closed = await run('pair', box, '--name', 'closed', '--code', 'ABCD2345').catch((e: unknown) => e);
+    expect(closed).toMatchObject({ status: 403, code: 'pairing_closed' });
+    expect(errorHint(closed as BoxError)).toContain('Accept pairing');
+    const locked = await run('pair', box, '--name', 'new', '--code', 'lockme23').catch((e: unknown) => e);
+    expect(locked).toMatchObject({ status: 429, code: 'pairing_locked', retryAfter: 3540 });
+    expect(errorHint(locked as BoxError)).toContain('59 min');
   });
 
   it('init → push signs the bundle and installs it with the token', async () => {
@@ -319,4 +353,18 @@ describe('first app: namespace, icon and errors line up', () => {
       child.kill();
     }
   }, 180_000);
+});
+
+describe('pairing code', () => {
+  it('asks for what the box shows', () => {
+    expect(pairingCodePrompt(8)).toMatch(/^8-character code/);
+    expect(pairingCodePrompt(undefined)).toBe('6-digit code shown on the box: '); // an older box
+    expect(pairingCodePrompt(6)).toBe('6-digit code shown on the box: ');
+  });
+  it('accepts spaces, dashes and lower case', () => {
+    expect(normalizePairingCode(' abcd-2345 ')).toBe('ABCD2345');
+    expect(normalizePairingCode('ABCD 2345')).toBe('ABCD2345');
+    expect(normalizePairingCode('424242')).toBe('424242');
+    expect(normalizePairingCode('424 242')).toBe('424242');
+  });
 });

@@ -37,6 +37,10 @@ describe('serve', () => {
       expect(css.headers.get('content-type')).toBe('text/css');
       const nf = await fetch(url + '../../etc/passwd');
       expect(nf.status).toBe(404);
+      // A sibling folder whose name starts with the app folder's is outside it too.
+      writeFileSync(`${dir}-secrets`, 'secret');
+      const sib = await fetch(url + '%2e%2e%2f' + encodeURIComponent(dir.split('/').pop() + '-secrets'));
+      expect(sib.status).toBe(404);
       const r = await fetch(url + 'svc/whoami?x=1', { method: 'POST', body: 'b' });
       expect(await r.json()).toEqual({ ok: true });
       expect(seen.path).toBe('/whoami?x=1');

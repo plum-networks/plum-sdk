@@ -7,8 +7,8 @@ nothing unsigned ever runs on a real box.
 
 ```
 npm i -g @plumbox/dev
-plum-dev keygen                      # once: publisher key + recovery key
-plum-dev pair https://pb-1234.plumbox.me   # the owner reads a 6-digit code off the box
+plum-dev keygen                      # once: your upload key + recovery key
+plum-dev pair https://pb-1234.plumbox.me   # the owner presses "Accept pairing" and reads the code off the box
 plum-dev init hello --template server-go
 cd hello && plum-dev build           # cross-compile the service for the box (arm64)
 plum-dev push --logs                 # sign → install → follow the service log
@@ -19,7 +19,7 @@ plum-dev push --logs                 # sign → install → follow the service l
 | Command | What it does |
 |---|---|
 | `keygen [--force]` | Creates `~/.config/plum-dev/publisher.key` and `publisher.key.recovery` (Ed25519, mode 0600) plus `recovery.pub`. Move the recovery key offline. |
-| `pair <box-url> [--name] [--namespace dev.me.]` | Asks the box to trust your key for apps under your namespace (default: your Plum Store namespace). The owner sees a 6-digit code in Settings › Developer; you type it in. Saves a developer token (`apps:install` + `apps:dev`) to `credentials.json`, keeping the publisher token and emulator session already there. |
+| `pair <box-url> [--name] [--namespace dev.me.]` | Asks the box to trust your key for apps under your namespace (default: your Plum Store namespace). The owner first presses "Accept pairing" in Settings › Developer (the box takes requests for 10 minutes), then reads you the 8-character code shown next to your request (`--code`, or the prompt; spaces, dashes and case do not matter — an older box shows 6 digits). Saves a developer token (`apps:install` + `apps:dev`) to `credentials.json`, keeping the publisher token and emulator session already there. The token expires after 90 days on a current box: on a 401, pair again. |
 | `login --box <url> --token <plum_pat_…>` | Use a token you created yourself instead of pairing. `login --publisher-token <plum_pub_…>` saves a store publishing token and reads your store namespaces, which `init` and `pair` then use. |
 | `init <name> [--template panel\|server-go] [--namespace] [--id]` | Scaffolds an app under your namespace, with a placeholder `icon.png` to replace before publishing. The `server-go` template's service also runs on a laptop (`go run -tags dev .` in `server/`, on 127.0.0.1:8787). |
 | `validate [dir\|.plu] [--allow-host-arch]` | The box's rules, locally: manifest fields, permissions, limits, entry/icon presence, arm64 ELF check for `server.bin`, size caps — and a warning when the store would refuse the icon. |
@@ -33,6 +33,12 @@ plum-dev push --logs                 # sign → install → follow the service l
 | `serve [dir] [--port 4040] [--service URL]` | Runs a panel on your laptop: static files under `/apps/<id>/`, the mock SDK at `/apps/runtime/plum-sdk.js`, and `/apps/<id>/svc/*` proxied to `--service` with the same `X-Plum-*` identity headers the box injects. |
 | `rotate --app-id <id> (--old <key> \| --recovery <key> --old-pub <pub>)` | Writes a signed rotation record so boxes accept a new key for an app you already shipped. Include it with `package --rotation`. |
 | `publish [dir\|.plu] [--store URL] [--token plum_pub_…] [--channel beta] [--icon png]` | Signs (like `package`) and uploads to Plum Store with a publisher token from developer.plum.im › CLI tokens (`login --publisher-token …` saves it; `PLUM_PUBLISHER_TOKEN` works too). It checks first that the app id is under a namespace you own. The icon a new app needs comes from `manifest.icon` in the bundle or `--icon`. The store verifies the signature against your registered key and queues the version for review; `--channel beta` skips review and goes straight to your beta boxes. A refusal prints the store's code and reason and the next step. |
+| `sign\|package\|publish … --kms-key <arn\|alias>` | Signs with a key that stays in AWS KMS (an `ECC_NIST_EDWARDS25519` key) through the `aws` CLI and your AWS credentials, instead of the key file. The bundle carries the digest form of the signature. Plum's own apps are signed this way in CI; you may keep your upload key in KMS too. |
+| `handover <app-id> [--recovery <key>] [--key <file>]` | Once per app you published before Plum signed apps: Plum makes the app's key in KMS, and your current key (or its recovery key) signs the move. From the next version boxes trust Plum's app key; you keep uploading with your own key. |
+
+**How signing works (Plum app signing, like Google Play).** The key you make with `keygen` is your *upload key*: it proves an upload came from you. Plum Store checks it, then signs the bundle boxes download with the app's own key, which Plum keeps in AWS KMS (`inspect` on a downloaded bundle says "signed by Plum with the app key"). Lose your key and you add a new one at developer.plum.im › Keys — a second key starts 48 hours after you add it, and nothing changes on any box. Apps you published before keep your key until you run `handover`.
+
+**From GitHub Actions without a token.** Connect the workflow to the app at developer.plum.im › your app › GitHub (owner, repository, workflow file name, optionally an environment). In that workflow, give the job `permissions: id-token: write` and run `plum-dev publish` with your upload key (write the secret to a file and point `PLUM_DEV_KEY` at it — plum-publish-action does this) and no `PLUM_PUBLISHER_TOKEN`: the CLI trades the run's GitHub OIDC token for a 15-minute token that can publish only the connected apps.
 | `testers <app-id> [list \| add <serial> \| rm <serial>]` | Which boxes receive the app's beta channel. |
 | `escrow seal [--recovery-key] [-o blob.txt]` / `escrow open <blob.txt>` | Encrypts the key file with a passphrase (scrypt + AES-256-GCM) for the console's escrow, and restores it. The store never sees the passphrase. |
 | `whoami` | Config dir, key, paired box. |
@@ -44,9 +50,9 @@ per line). `node_modules`, `.git`, dotfiles and `META/` are always skipped.
 
 1. The zip must carry a publisher signature over every file (`META/`). Unsigned
    bundles are refused at every trust level.
-2. The signing key must be trusted by the owner: the store's countersign
-   (published apps), a paired developer key (yours, for your namespace), or, if
-   the owner opted into it, any signed publisher.
+2. The bundle must come from where the owner allows: the store (the default,
+   like a phone), a paired developer key (yours, for your namespace — what
+   `push` uses), or, if the owner opted into it, any signed publisher.
 3. Updates must come from the same key as the installed version, or carry a
    rotation record signed by the old key or the recovery key.
 4. `server.bin` must be an arm64 ELF.

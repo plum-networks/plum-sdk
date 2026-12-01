@@ -5,7 +5,7 @@
 // set. Nothing here touches a box.
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
-import { extname, join, normalize, resolve } from 'node:path';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MIME: Record<string, string> = {
@@ -57,7 +57,10 @@ export function startServe(o: ServeOptions): Promise<{ url: string; close: () =>
     let rel = decodeURIComponent(url.pathname.slice(prefix.length));
     if (rel === '' || rel.endsWith('/')) rel += 'index.html';
     const file = normalize(join(root, rel));
-    if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {
+    // Inside root itself, not a sibling that merely starts with its name
+    // (".../app" vs ".../app-secrets").
+    const rootDir = resolve(root);
+    if ((file !== rootDir && !file.startsWith(rootDir + sep)) || !existsSync(file) || !statSync(file).isFile()) {
       res.writeHead(404);
       return res.end('not found');
     }

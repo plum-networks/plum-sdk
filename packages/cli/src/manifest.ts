@@ -69,6 +69,15 @@ export function isNativeRedirect(uri: string): boolean {
 
 export const ALLOWED_PERMISSIONS = ['files:read', 'files:write', 'user:profile', 'service:call'] as const;
 export const ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+/**
+ * KEEP IN SYNC with plum-store app/manifest.py (VERSION_RE) and plum-box-core
+ * internal/apps/manifest.go: the version names store paths and file names and
+ * goes into CI scripts, so it is digits and dots with an optional -suffix.
+ */
+export const VERSION_RE = /^[0-9]{1,9}(\.[0-9]{1,9}){0,3}(-[0-9A-Za-z.]{1,32})?$/;
+export const MAX_NAME_CHARS = 80;
+/** Control characters (U+0000–U+001F, U+007F) are refused in name. */
+export const NAME_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 export const MAX_MANIFEST_BYTES = 32 * 1024;
 export const MAX_PLU_BYTES = 50 * 1024 * 1024;
 export const MAX_ENTRY_BYTES = 32 * 1024 * 1024;
@@ -117,11 +126,17 @@ export function validateManifest(raw: Buffer, exists?: (rel: string) => boolean)
   }
   if (typeof m !== 'object' || m === null) { err('manifest.json must be an object'); return { manifest: null, problems }; }
   if (!m.id) err('id is required');
+  else if (typeof m.id !== 'string') err('id must be a string');
   else if (!ID_RE.test(m.id)) err(`id "${m.id}" must match ${ID_RE}`);
   else if (RESERVED_PREFIXES.some((r) => m.id === r || m.id.startsWith(r + '.'))) warn(`id "${m.id}" is in a namespace reserved for Plum; the store will refuse it`);
   if (m.id && (RESERVED_APP_IDS as readonly string[]).includes(m.id)) err(`id "${m.id}" is reserved by the box (it already serves that path)`);
   if (!m.name) err('name is required');
+  else if (typeof m.name !== 'string') err('name must be a string');
+  else if ([...m.name].length > MAX_NAME_CHARS) err(`name is longer than ${MAX_NAME_CHARS} characters`);
+  else if (NAME_CONTROL_RE.test(m.name)) err('name must not contain control characters');
   if (!m.version) err('version is required');
+  else if (typeof m.version !== 'string') err('version must be a string, e.g. "1.2.3"');
+  else if (!VERSION_RE.test(m.version)) err(`version ${JSON.stringify(m.version)} must look like 1.2.3 (up to four numbers, optional -suffix of letters, digits and dots)`);
   const entry = m.entry || 'index.html';
   if (!safeRelative(entry)) err(`entry "${entry}" is not a safe relative path`);
   else if (exists && !exists(entry)) err(`entry "${entry}" is not in the bundle`);

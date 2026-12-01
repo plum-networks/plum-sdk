@@ -1,10 +1,18 @@
 // The handful of box and Plum Store endpoints the CLI talks to.
 import type { Credentials } from './config.js';
+import { pinnedFetch, type FetchLike } from './pin.js';
+
+/** fetch for a box: the global one, or one pinned to the certificate saved at pairing (pin.ts). */
+export function boxFetch(pin?: string): FetchLike {
+  return pin ? pinnedFetch(pin) : (input, init) => fetch(input, init);
+}
 
 /** Who answered: the developer's box (or the emulator) or Plum Store. */
 export type Origin = 'box' | 'store';
 
 export class BoxError extends Error {
+  /** Seconds to wait, when the answer said (a 429's retry_after / Retry-After). */
+  public retryAfter?: number;
   constructor(public status: number, public code: string, message: string, public origin: Origin = 'box') {
     super(message);
   }
@@ -14,6 +22,7 @@ interface ErrorBody {
   error?: unknown;
   message?: unknown;
   detail?: unknown;
+  retry_after?: unknown;
 }
 
 /**
@@ -47,7 +56,10 @@ export function errorFromBody(status: number, statusText: string, body: unknown,
       else if (text(n.error)) message = text(n.error)!;
     }
   }
-  return new BoxError(status, code, message, origin);
+  const e = new BoxError(status, code, message, origin);
+  const ra = body && typeof body === 'object' ? (body as ErrorBody).retry_after : undefined;
+  if (typeof ra === 'number' && Number.isFinite(ra) && ra > 0) e.retryAfter = Math.ceil(ra);
+  return e;
 }
 
 async function readError(r: Response, origin: Origin = 'box'): Promise<BoxError> {
@@ -57,27 +69,36 @@ async function readError(r: Response, origin: Origin = 'box'): Promise<BoxError>
   } catch {
     /* not json */
   }
-  return errorFromBody(r.status, r.statusText, body, origin);
+  const e = errorFromBody(r.status, r.statusText, body, origin);
+  if (e.retryAfter === undefined) {
+    const h = Number(r.headers.get('retry-after'));
+    if (Number.isFinite(h) && h > 0) e.retryAfter = Math.ceil(h);
+  }
+  return e;
 }
 
-export async function pairBegin(box: string, pubkey: string, name: string, namespace: string) {
-  const r = await fetch(new URL('/api/apps/publishers/pair', box), {
+export async function pairBegin(box: string, pubkey: string, name: string, namespace: string, pin?: string) {
+  const r = await boxFetch(pin)(new URL('/api/apps/publishers/pair', box), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pubkey, name, namespace_prefix: namespace }),
   });
   if (!r.ok) throw await readError(r);
-  return (await r.json()) as { pairing_id: string; kid: string; expires_in: number; hint: string };
+  // code_length: newer boxes (8, letters and digits); an older box sends none
+  // and shows a 6-digit code.
+  return (await r.json()) as { pairing_id: string; kid: string; expires_in: number; hint: string; code_length?: number };
 }
 
-export async function pairConfirm(box: string, pairingId: string, code: string) {
-  const r = await fetch(new URL('/api/apps/publishers/pair/confirm', box), {
+export async function pairConfirm(box: string, pairingId: string, code: string, pin?: string) {
+  const r = await boxFetch(pin)(new URL('/api/apps/publishers/pair/confirm', box), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pairing_id: pairingId, code }),
   });
   if (!r.ok) throw await readError(r);
-  return (await r.json()) as { ok: boolean; kid: string; namespace_prefix: string; trust_level: number; token?: string };
+  // token_expires_at: newer boxes issue a developer token that expires (90
+  // days); an older box's token does not, and it sends no date.
+  return (await r.json()) as { ok: boolean; kid: string; namespace_prefix: string; trust_level: number; token?: string; token_expires_at?: string };
 }
 
 function auth(c: Credentials): Record<string, string> {
@@ -91,42 +112,41 @@ export interface InstallResult {
   name: string;
   url: string;
   publisher_kid: string;
-  countersign_kind: string;
 }
 
 export async function install(c: Credentials, plu: Buffer, expectedAppId?: string): Promise<InstallResult> {
   const u = new URL('/api/apps/install', c.box);
   if (expectedAppId) u.searchParams.set('app_id', expectedAppId);
-  const r = await fetch(u, { method: 'POST', headers: { ...auth(c), 'Content-Type': 'application/zip' }, body: new Uint8Array(plu) });
+  const r = await boxFetch(c.box_cert_sha256)(u, { method: 'POST', headers: { ...auth(c), 'Content-Type': 'application/zip' }, body: new Uint8Array(plu) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as InstallResult;
 }
 
 export async function status(c: Credentials, appId: string) {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/status`, c.box), { headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/status`, c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as Record<string, unknown>;
 }
 
 export async function restart(c: Credentials, appId: string) {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/restart`, c.box), { method: 'POST', headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/restart`, c.box), { method: 'POST', headers: auth(c) });
   if (!r.ok) throw await readError(r);
 }
 
 export async function uninstall(c: Credentials, appId: string) {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/uninstall`, c.box), { method: 'POST', headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/uninstall`, c.box), { method: 'POST', headers: auth(c) });
   if (!r.ok) throw await readError(r);
 }
 
 export async function logs(c: Credentials, appId: string): Promise<string[]> {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/logs`, c.box), { headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/logs`, c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return ((await r.json()) as { lines: string[] }).lines;
 }
 
 /** Follows the app's log stream (SSE), calling onLine until aborted. */
 export async function followLogs(c: Credentials, appId: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
-  const r = await fetch(new URL(`/api/apps/${encodeURIComponent(appId)}/logs?follow=1`, c.box), { headers: auth(c), signal });
+  const r = await boxFetch(c.box_cert_sha256)(new URL(`/api/apps/${encodeURIComponent(appId)}/logs?follow=1`, c.box), { headers: auth(c), signal });
   if (!r.ok) throw await readError(r);
   if (!r.body) return;
   const reader = r.body.getReader();
@@ -154,7 +174,9 @@ export interface PublishResult {
   status: string;
   created_app: boolean;
   publisher_kid?: string;
-  countersign_kind?: string;
+  /** The key you signed the upload with, when Plum signed the bundle with the app key. */
+  upload_kid?: string | null;
+  signed_by_plum?: boolean;
   rotated?: boolean;
 }
 
@@ -178,6 +200,14 @@ export async function publish(
   const r = await fetch(new URL('/v1/publisher/versions', store), { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
   if (!r.ok) throw await readError(r, 'store');
   return (await r.json()) as PublishResult;
+}
+
+/** The ids of the apps this publisher already has in Plum Store. */
+export async function myAppIds(store: string, token: string): Promise<string[]> {
+  const r = await fetch(new URL('/v1/publisher/apps', store), { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok) throw await readError(r, 'store');
+  const j = (await r.json()) as { app_id?: string }[];
+  return (Array.isArray(j) ? j : []).map((a) => String(a.app_id ?? '')).filter(Boolean);
 }
 
 /** The app-id namespaces this publisher owns in Plum Store, e.g. ["dev.jan"]. */
@@ -219,7 +249,69 @@ export async function removeTester(store: string, token: string, appId: string, 
 }
 
 export async function trust(c: Credentials) {
-  const r = await fetch(new URL('/api/apps/trust', c.box), { headers: auth(c) });
+  const r = await boxFetch(c.box_cert_sha256)(new URL('/api/apps/trust', c.box), { headers: auth(c) });
   if (!r.ok) throw await readError(r);
   return (await r.json()) as { level: number };
+}
+
+/** How Plum Store signs one app (Play App Signing style; plum-store app/app_signing.py). */
+export interface AppSigning {
+  app_id: string;
+  signed_by_plum: boolean;
+  current_kid: string | null;
+  current_pub: string | null;
+  mode: 'store' | 'direct' | null;
+  state: 'pending' | 'active' | null;
+  app_key_kid?: string;
+  app_key_pub?: string;
+  rotation_needed?: boolean;
+}
+
+export async function appSigning(store: string, token: string, appId: string, start = false): Promise<AppSigning> {
+  const r = await fetch(new URL(`/v1/publisher/apps/${encodeURIComponent(appId)}/app-signing`, store), {
+    method: start ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!r.ok) throw await readError(r, 'store');
+  return (await r.json()) as AppSigning;
+}
+
+export async function putAppSigningRotation(store: string, token: string, appId: string, record: unknown): Promise<AppSigning> {
+  const r = await fetch(new URL(`/v1/publisher/apps/${encodeURIComponent(appId)}/app-signing/rotation`, store), {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ record }),
+  });
+  if (!r.ok) throw await readError(r, 'store');
+  return (await r.json()) as AppSigning;
+}
+
+/** Audience the store expects on a GitHub OIDC token (plum-store PLUM_STORE_OIDC_AUDIENCE). */
+export const GITHUB_OIDC_AUDIENCE = 'plum-store';
+
+/**
+ * In a GitHub Actions job with `permissions: id-token: write`: asks GitHub for
+ * an OIDC token and trades it at the store for a 15-minute publisher token
+ * limited to the apps connected to this workflow (developer.plum.im › app ›
+ * GitHub). Returns null outside such a job.
+ */
+export async function githubPublisherToken(store: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const url = env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const bearer = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!url || !bearer) return null;
+  const u = new URL(url);
+  u.searchParams.set('audience', GITHUB_OIDC_AUDIENCE);
+  const g = await fetch(u, { headers: { Authorization: `Bearer ${bearer}`, Accept: 'application/json' } });
+  if (!g.ok) throw new Error(`GitHub would not issue an OIDC token (${g.status}) — does the job have permissions: id-token: write?`);
+  const { value } = (await g.json()) as { value?: string };
+  if (!value) throw new Error('GitHub returned no OIDC token');
+  const r = await fetch(new URL('/v1/oidc/github', store), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: value }),
+  });
+  if (!r.ok) throw await readError(r, 'store');
+  const j = (await r.json()) as { token?: string };
+  if (!j.token) throw new Error('the store returned no token');
+  return j.token;
 }

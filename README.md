@@ -117,15 +117,34 @@ production. `--port` moves it off 4040.
 
 ```bash
 plum-dev pair https://pb-1234.plumbox.me
-# or on the LAN:  plum-dev pair 192.168.0.10:8443 --insecure
+# on the same Wi-Fi, the box's LAN name (a proper certificate):
+#   plum-dev pair https://pb-1234-lan.plumbox.me:8443
+# by IP address, whose certificate cannot match: --insecure pins it
+#   plum-dev pair 192.168.0.10:8443 --insecure
 ```
 
-The box shows a **6-digit code** in Settings › Developer (and in the Plum app);
-type it at the prompt, or pass `--code 123456`. The box then trusts your
-publisher key for app ids under your namespace only (`dev.<you>.` by default,
-`--namespace` to change it) and hands back a developer token, which the CLI
-saves to `~/.config/plum-dev/credentials.json` (0600). Because the code is
-shown *on the box*, you cannot pair with someone else's.
+`--insecure` does not switch certificate checking off: the CLI prints the
+certificate's SHA-256, pins it in `credentials.json`, and refuses any other
+certificate on every later request to that box (a stand-in on the same Wi-Fi
+gets nothing). Plain `http://` is accepted only for `127.0.0.1` / `localhost`
+(the emulator).
+
+First the box owner opens Settings › Developer and presses **Accept pairing**:
+the box takes pairing requests for the next 10 minutes only (on a box that is
+closed, `pair` says so and tells you what to ask for). The box then shows an
+**8-character code** (letters and digits) next to your request — check that the
+request shows the same `kid` the CLI printed. Type the code at the prompt, or
+pass `--code ABCD-2345`; spaces, dashes and lower case are fine. (An older box
+has no window and shows a 6-digit code; the same CLI pairs with it.) After ten
+wrong codes the box stops pairing for an hour and tells the owner.
+
+The box then trusts your publisher key for app ids under your namespace only
+(`dev.<you>.` by default, `--namespace` to change it) and hands back a
+developer token, which the CLI saves to `~/.config/plum-dev/credentials.json`
+(0600). On a current box that token expires after 90 days — `plum-dev whoami`
+shows the date — and once it has expired (or the owner revoked it) the box
+answers 401 and the CLI tells you to run `plum-dev pair` again. Because the
+code is shown *on the box*, you cannot pair with someone else's.
 
 Already have a token? `plum-dev login --box <url> --token plum_pat_…`
 (it needs the `apps:install` and `apps:dev` scopes).
@@ -204,9 +223,20 @@ The box injects a prelude into each app's entry HTML:
 
 The SDK reads `window.__PLUM_APP__.perms` and throws `PermissionDeniedError`
 when an app calls an API without the matching permission. That is a courtesy to
-honest apps, not a fence: the box enforces the same permissions server-side on
-`/api/apps/*` and on the `/apps/{id}/svc/*` proxy, and a `.plu` only installs at
-all if it carries a signature from a publisher key the box's owner trusts.
+honest apps, not a fence. A `.plu` only installs at all if it carries a
+signature from a publisher key the box's owner trusts.
+
+**Limit — panels run with the user's whole session.** A panel page is served
+from `/apps/{id}/` on the box's own origin, so the browser sends the signed-in
+user's session cookie with any `fetch('/api/…')` the page makes, whether or not
+it goes through the SDK. The manifest's `permissions` therefore do not bound
+what a panel's code can do: it can use every box API the user can (all of that
+user's files, and the box's admin APIs when the owner opens it). Treat panel
+code as code that holds the user's full session — install third-party panels
+only from publishers you trust, and keep the permission screen's meaning in
+mind. Server `.plu` code is different: its process only reaches core through
+the control socket, which checks the manifest's permissions. Isolating panels
+(an opaque origin with token-based SDK calls) is planned but not decided.
 
 ## Development
 

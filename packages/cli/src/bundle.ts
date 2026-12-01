@@ -6,8 +6,9 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { b64url, formatPublicKey, kid, parsePublicKey, PURPOSE_PUBLISHER, signPayload, verifyPayload, type PublisherKey, type Rotation } from './keys.js';
+import { b64url, formatPublicKey, kid, parsePublicKey, PURPOSE_PUBLISHER, PURPOSE_PUBLISHER_DIGEST, signPayload, verifyPayload, type PublisherKey, type Rotation } from './keys.js';
 import { iconProblem } from './icon.js';
+import type { RemoteSigner } from './kms.js';
 import { checkElf, MAX_BUNDLE_FILES, MAX_ENTRY_BYTES, MAX_PLU_BYTES, validateManifest, type Manifest, type Problem } from './manifest.js';
 import { readZip, writeZip, type ZipEntry } from './zip.js';
 
@@ -43,7 +44,10 @@ function byPathBytes(a: ZipEntry, b: ZipEntry): number {
 }
 
 export interface SignOptions {
-  key: PublisherKey;
+  /** Your key file (signs the v1 form). */
+  key?: PublisherKey;
+  /** Or a key held in KMS (signs the digest form; see kms.ts). */
+  remote?: RemoteSigner;
   recoveryPub?: Buffer;
   rotation?: Rotation;
 }
@@ -94,10 +98,22 @@ export function signBundle(entries: ZipEntry[], opts: SignOptions): Buffer {
   const files = entries.filter((e) => !e.name.startsWith(META_DIR)).sort(byPathBytes);
   const hashes = files.map((e) => `${createHash('sha256').update(e.data).digest('hex')}  ${e.name}\n`);
   const manifest = Buffer.from(hashes.join(''), 'utf8');
-  const sig = signPayload(opts.key, PURPOSE_PUBLISHER, manifest);
+  let pub: Buffer;
+  let sig: Buffer;
+  if (opts.remote) {
+    // A key in KMS: the digest form, so the message fits KMS's 4096-byte limit.
+    const digest = Buffer.from(createHash('sha256').update(manifest).digest('hex'), 'utf8');
+    pub = opts.remote.pub;
+    sig = opts.remote.sign(Buffer.concat([Buffer.from(PURPOSE_PUBLISHER_DIGEST + '\n', 'utf8'), digest]));
+    if (!verifyPayload(pub, PURPOSE_PUBLISHER_DIGEST, digest, sig)) throw new Error('the KMS signature does not verify against the key\'s public half');
+  } else {
+    if (!opts.key) throw new Error('no signing key');
+    pub = opts.key.pub;
+    sig = signPayload(opts.key, PURPOSE_PUBLISHER, manifest);
+  }
   const meta: ZipEntry[] = [
     { name: META_MANIFEST, data: manifest },
-    { name: META_PUBLISHER, data: Buffer.from(formatPublicKey(opts.key.pub) + '\n') },
+    { name: META_PUBLISHER, data: Buffer.from(formatPublicKey(pub) + '\n') },
     { name: META_SIGNATURE, data: Buffer.from(b64url.encode(sig) + '\n') },
   ];
   if (opts.recoveryPub) meta.push({ name: META_RECOVERY, data: Buffer.from(formatPublicKey(opts.recoveryPub) + '\n') });
@@ -123,7 +139,9 @@ export function inspectPlu(plu: Buffer): { publisher?: string; recovery?: string
 }
 
 /** Verifies a .plu the way the box does (signature + exact file coverage). */
-export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: string; files: number } | { ok: false; reason: string } {
+export function verifyPlu(
+  plu: Buffer,
+): { ok: true; publisher: string; kid: string; files: number; form: 'v1' | 'v2' } | { ok: false; reason: string } {
   const entries = readZip(plu);
   const meta = new Map(entries.filter((e) => e.name.startsWith(META_DIR)).map((e) => [e.name, e.data]));
   const files = new Map(entries.filter((e) => !e.name.startsWith(META_DIR)).map((e) => [e.name, e.data]));
@@ -138,9 +156,14 @@ export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: stri
   } catch (e) {
     return { ok: false, reason: (e as Error).message };
   }
-  if (!verifyPayload(pub, PURPOSE_PUBLISHER, man, b64url.decode(sig.toString('utf8').trim()))) {
-    return { ok: false, reason: 'publisher signature does not verify' };
-  }
+  const sigRaw = b64url.decode(sig.toString('utf8').trim());
+  const digest = Buffer.from(createHash('sha256').update(man).digest('hex'), 'utf8');
+  const form = verifyPayload(pub, PURPOSE_PUBLISHER, man, sigRaw)
+    ? 'v1'
+    : verifyPayload(pub, PURPOSE_PUBLISHER_DIGEST, digest, sigRaw)
+      ? 'v2'
+      : '';
+  if (!form) return { ok: false, reason: 'publisher signature does not verify' };
   const listed = new Map<string, string>();
   for (const line of man.toString('utf8').split('\n')) {
     if (!line) continue;
@@ -153,15 +176,18 @@ export function verifyPlu(plu: Buffer): { ok: true; publisher: string; kid: stri
   for (const [p, want] of listed) {
     if (createHash('sha256').update(files.get(p)!).digest('hex') !== want) return { ok: false, reason: `"${p}" does not match its listed hash` };
   }
-  return { ok: true, publisher: formatPublicKey(pub), kid: kid(pub), files: files.size };
+  return { ok: true, publisher: formatPublicKey(pub), kid: kid(pub), files: files.size, form };
 }
 
 
 /**
- * The SDK refuses calls whose permission the manifest does not declare, and the
- * owner can only allow declared permissions — so an undeclared call is a
- * runtime error every time. Warn when the app's own scripts use an SDK
- * namespace the manifest does not cover.
+ * The SDK refuses calls whose permission the manifest does not declare, so an
+ * undeclared SDK call is a runtime error every time. Warn when the app's own
+ * scripts use an SDK namespace the manifest does not cover. (This is about
+ * honest apps: the SDK's check runs in the page, and a panel on the box's
+ * origin can reach /api/* with the user's session without the SDK — the
+ * manifest's permissions are not a fence for panel code. See README
+ * "Permission model".)
  */
 export function checkSdkUsage(manifest: Manifest, files: ZipEntry[]): Problem[] {
   const declared = new Set(manifest.permissions ?? []);

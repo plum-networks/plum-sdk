@@ -26,10 +26,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -187,7 +189,46 @@ func (c *Client) Publish(root Root, src, dest string) error {
 
 // PublishContext is Publish with a context.
 func (c *Client) PublishContext(ctx context.Context, root Root, src, dest string) error {
+	if err := checkPublishable(AppDataDir(), src); err != nil {
+		return err
+	}
 	return c.do(ctx, http.MethodPost, "/files/publish", map[string]string{"root": string(root), "src": src, "dest": dest}, nil)
+}
+
+// ErrNotPublishable is returned by Publish when the source is, or contains,
+// something other than regular files and folders (a symbolic link, device,
+// pipe or socket). Moved into the user's storage, a link would point the
+// user — and the box — at whatever it names, so it is never sent.
+var ErrNotPublishable = errors.New("plumsvc: publish source must contain only regular files and folders")
+
+// checkPublishable refuses a source that is a symbolic link or holds one (or
+// any other non-regular entry). It looks without following links. A source
+// that does not exist, or an unknown data dir, is left to core to answer.
+func checkPublishable(dataDir, src string) error {
+	if dataDir == "" {
+		return nil
+	}
+	abs := filepath.Join(dataDir, filepath.FromSlash(src))
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return nil
+	}
+	if fi.Mode().IsRegular() {
+		return nil
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: %s", ErrNotPublishable, src)
+	}
+	return filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if t := d.Type(); t.IsDir() || t.IsRegular() {
+			return nil
+		}
+		rel, _ := filepath.Rel(dataDir, p)
+		return fmt.Errorf("%w: %s", ErrNotPublishable, filepath.ToSlash(rel))
+	})
 }
 
 // Entry is one item of a directory listing in the user's storage.

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // plum-dev — the `adb install` / Xcode Run of Plum Box apps.
 //
-//   keygen                       publisher key + recovery key (once)
+//   keygen                       your key (+ recovery key, once): signs what you push and upload
 //   pair <box> [--name] [--namespace] [--code]   trust this key on your own box
 //   login --box <url> --token <pat>     use an existing developer token
 //   init <name> [--template panel|server-go] [--id <app id>]
 //   validate [dir|.plu]          the box's manifest/bundle rules, locally
 //   package [dir] [-o out.plu]   deterministic, signed .plu
-//   sign <in.plu> [-o out.plu]   re-sign an existing bundle with your key
+//   sign <in.plu> [-o out.plu] [--kms-key <arn|alias>]   re-sign an existing bundle with your key (or a KMS key)
 //   inspect <.plu>               who signed it, what it covers, does it verify
 //   build [dir]                  cross-build the service for the box (arm64)
 //   push [dir|.plu] [--logs] [--watch]  sign + install on the paired box
@@ -16,28 +16,32 @@
 //   serve [dir] [--port 4040] [--service http://127.0.0.1:8080]
 //   rotate --app-id <id> (--old <key> | --recovery <key> --old-pub <ed25519:…>) [-o rotation.json]
 //   publish [dir|.plu] [--store URL] [--token plum_pub_…] [--channel beta] [--icon png]   upload to Plum Store
+//                                (in GitHub Actions with id-token: write, no token needed — connect the workflow in the console)
+//   handover <app-id> [--recovery <key>]   let Plum sign an app you published before (once)
 //   testers <app-id> [list|add <serial>|rm <serial>]      who gets the beta channel
 //   escrow (seal [-o file] | open <file>)                  passphrase-encrypted key backup for the console
 //   whoami
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as api from './api.js';
 import { build as buildApp, BUILD_KINDS, type BuildKind } from './build.js';
 import { checkBundle, collectFiles, inspectPlu, resignPlu, signBundle, verifyPlu, type SignOptions } from './bundle.js';
+import { fetchCertFingerprint, formatFingerprint, isLoopbackHost } from './pin.js';
 import { checkBoxEnv, configDir, EMULATOR_BOX, keyPath, loadCredentials, plumEnv, requireCredentials, saveCredentials, storeCredentials, type Credentials } from './config.js';
 import * as emu from './emulator.js';
 import { iconProblem, isPlaceholderIcon } from './icon.js';
 import { scaffold, type Template } from './init.js';
 import { openEscrow, sealEscrow } from './escrow.js';
+import { kmsSigner } from './kms.js';
 import { formatPublicKey, generateKey, kid, loadKey, makeRotation, parsePublicKey, saveKey, type Rotation } from './keys.js';
 import type { Manifest, Problem } from './manifest.js';
 import { startServe } from './serve.js';
 import { readZip, type ZipEntry } from './zip.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const BOOLEAN_FLAGS = new Set([
   'force', 'follow', 'f', 'logs', 'watch', 'json', 'allow-host-arch', 'insecure', 'help', 'h', 'version', 'v',
   'print-recovery', 'recovery-key', 'native', 'docker', 'no-docker', 'build', 'no-build', 'pull', 'volumes',
@@ -93,6 +97,31 @@ function normalizeBox(u: string): string {
   let s = u.trim();
   if (!/^https?:\/\//.test(s)) s = 'https://' + s;
   return s.replace(/\/+$/, '');
+}
+
+/**
+ * Plain http only to this computer (the emulator, a tunnel): anywhere else the
+ * pairing code and the developer token would cross the network in the clear.
+ */
+export function checkBoxTransport(box: string): void {
+  const u = new URL(box);
+  if (u.protocol === 'http:' && !isLoopbackHost(u.hostname)) {
+    throw new UsageError(
+      `${box}: plain http is only for 127.0.0.1 / localhost. Use the box's https address, e.g. https://pb-….plumbox.me ` +
+        '(on the same Wi-Fi: https://pb-…-lan.plumbox.me:8443), or its LAN address with --insecure to pin its certificate.',
+    );
+  }
+}
+
+/** --insecure: read and pin the box's certificate instead of trusting any (pin.ts). */
+async function pinFor(box: string, insecure: boolean): Promise<string | undefined> {
+  if (!insecure) return undefined;
+  if (!box.startsWith('https://')) throw new UsageError('--insecure pins an https certificate; it has no meaning for http://');
+  const fp = await fetchCertFingerprint(box);
+  console.log(`! --insecure: the box's certificate is not checked by a CA; pinning it instead.`);
+  console.log(`  SHA-256 ${formatFingerprint(fp)}`);
+  console.log('  Every later request to this box must present this certificate, or it is refused.');
+  return fp;
 }
 
 // ---- namespaces ----
@@ -166,10 +195,11 @@ function loadSource(target: string): { entries: ZipEntry[]; isPlu: boolean } {
 }
 
 function signOptions(flags: Record<string, string | true>): SignOptions {
-  const key = loadKey(keyPath());
-  const o: SignOptions = { key };
+  const kmsKey = str(flags, 'kms-key');
+  const o: SignOptions = kmsKey ? { remote: kmsSigner(kmsKey) } : { key: loadKey(keyPath()) };
   const recPubPath = join(configDir(), 'recovery.pub');
-  if (!flags['no-recovery'] && existsSync(recPubPath)) o.recoveryPub = parsePublicKey(readFileSync(recPubPath, 'utf8'));
+  // A KMS key carries no recovery key: KMS does not lose keys.
+  if (!kmsKey && !flags['no-recovery'] && existsSync(recPubPath)) o.recoveryPub = parsePublicKey(readFileSync(recPubPath, 'utf8'));
   const rot = str(flags, 'rotation');
   if (rot) o.rotation = JSON.parse(readFileSync(rot, 'utf8')) as Rotation;
   return o;
@@ -207,13 +237,30 @@ async function cmdKeygen(a: Args) {
   if (a.flags['print-recovery']) console.log('\n' + readFileSync(recPath, 'utf8'));
 }
 
+/**
+ * The question asked for the pairing code. A box that says code_length (8)
+ * shows letters and digits; an older box sends none and shows 6 digits.
+ */
+export function pairingCodePrompt(codeLength?: number): string {
+  if (typeof codeLength === 'number' && codeLength > 0 && codeLength !== 6) {
+    return `${codeLength}-character code shown on the box (letters and digits; spaces, dashes and case do not matter): `;
+  }
+  return '6-digit code shown on the box: ';
+}
+
+/** "abcd-2345", "ABCD 2345" → "ABCD2345". A 6-digit code is unchanged. */
+export function normalizePairingCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, '').toUpperCase();
+}
+
 async function cmdPair(a: Args) {
   const boxArg = a.pos[0];
   const env = plumEnv(str(a.flags, 'env'));
-  if (!boxArg) throw new UsageError(`pair <box-url>  e.g. plum-dev pair https://pb-1234.${env.boxDomain}  or  plum-dev pair 192.168.0.10:8443`);
+  if (!boxArg) throw new UsageError(`pair <box-url>  e.g. plum-dev pair https://pb-1234.${env.boxDomain}  or  plum-dev pair 192.168.0.10:8443 --insecure`);
   const box = normalizeBox(boxArg);
   checkBoxEnv(box, env);
-  if (a.flags.insecure) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  checkBoxTransport(box);
+  const pin = await pinFor(box, a.flags.insecure === true);
   const key = loadKey(keyPath());
   const name = str(a.flags, 'name', userInfo().username)!;
   // Pair for the namespace your apps live under: the store's, else the app in
@@ -225,15 +272,22 @@ async function cmdPair(a: Args) {
   if (!flagNs && !store && !manifestNamespace(process.cwd()) && !prev?.namespace) {
     console.log(`! pairing for ${namespace}, a guess from your user name. ${NAMESPACE_HELP}`);
   }
-  const begin = await api.pairBegin(box, formatPublicKey(key.pub), name, namespace);
+  const begin = await api.pairBegin(box, formatPublicKey(key.pub), name, namespace, pin);
   console.log(`pairing request sent to ${box} (kid ${begin.kid}, namespace ${namespace}, expires in ${Math.round(begin.expires_in / 60)} min)`);
   console.log(begin.hint);
-  const code = str(a.flags, 'code') ?? (await ask('6-digit code shown on the box: '));
-  const done = await api.pairConfirm(box, begin.pairing_id, code);
+  console.log(`Check that the request on the box shows kid ${begin.kid} before you give its code.`);
+  const code = normalizePairingCode(str(a.flags, 'code') ?? (await ask(pairingCodePrompt(begin.code_length))));
+  const done = await api.pairConfirm(box, begin.pairing_id, code, pin);
   if (!done.token) throw new Error('the box confirmed the key but issued no developer token; upgrade the box or use `plum-dev login --token`');
   // Keep the publisher token, its namespaces and the emulator session: pairing replaces only the box.
-  saveCredentials({ ...(loadCredentials() ?? {}), box, token: done.token, kid: done.kid, namespace: done.namespace_prefix, paired_at: new Date().toISOString() });
+  const { token_expires_at: _oldExpiry, box_cert_sha256: _oldPin, ...prevCreds } = loadCredentials() ?? ({} as Partial<Credentials>);
+  saveCredentials({
+    ...prevCreds, box, token: done.token, kid: done.kid, namespace: done.namespace_prefix, paired_at: new Date().toISOString(),
+    ...(done.token_expires_at ? { token_expires_at: done.token_expires_at } : {}),
+    ...(pin ? { box_cert_sha256: pin } : {}),
+  } as Credentials);
   console.log(`paired: ${box} trusts ${done.kid} for apps under "${done.namespace_prefix}" (box trust level ${done.trust_level})`);
+  if (done.token_expires_at) console.log(`the developer token works until ${done.token_expires_at}; after that, run plum-dev pair ${box} again`);
   console.log(`credentials saved to ${join(configDir(), 'credentials.json')}`);
 }
 
@@ -255,7 +309,10 @@ async function cmdLogin(a: Args) {
   const token = str(a.flags, 'token');
   if (!box || !token) throw new UsageError('login --box <url> --token <plum_pat_…>   (token needs the apps:install and apps:dev scopes)\n       login --publisher-token <plum_pub_…> [--store <url>]');
   checkBoxEnv(normalizeBox(box), plumEnv(str(a.flags, 'env')));
-  saveCredentials({ ...(loadCredentials() ?? {}), box: normalizeBox(box), token });
+  checkBoxTransport(normalizeBox(box));
+  const pin = await pinFor(normalizeBox(box), a.flags.insecure === true);
+  const { box_cert_sha256: _oldPin, token_expires_at: _oldExpiry, ...prev } = loadCredentials() ?? ({} as Partial<Credentials>);
+  saveCredentials({ ...prev, box: normalizeBox(box), token, ...(pin ? { box_cert_sha256: pin } : {}) } as Credentials);
   console.log(`credentials saved for ${normalizeBox(box)}`);
 }
 
@@ -263,12 +320,15 @@ async function cmdPublish(a: Args) {
   const target = a.pos[0] ?? '.';
   const channel = str(a.flags, 'channel', 'public')!;
   if (channel !== 'public' && channel !== 'beta') throw new UsageError('publish --channel public|beta');
-  const { store, token } = storeCredentials({ store: str(a.flags, 'store'), token: str(a.flags, 'token') });
+  const { store, token } = await publishCredentials(a);
   const { plu, manifest } = buildSigned(target, a.flags);
 
   // The id has to be under a namespace you own; say so before uploading 50 MB.
   let owned = loadCredentials()?.store_namespaces;
   if (!owned?.some((ns) => underNamespace(manifest.id, ns))) owned = (await refreshStoreNamespaces(store, token)) ?? undefined;
+  // An app you already have in the store is yours whatever its namespace (Plum's own im.plum.* apps
+  // belong to an account that owns no namespace for them).
+  if (owned && !owned.some((ns) => underNamespace(manifest.id, ns)) && (await api.myAppIds(store, token).catch(() => [] as string[])).includes(manifest.id)) owned = undefined;
   if (owned && !owned.some((ns) => underNamespace(manifest.id, ns))) {
     throw new Error(
       `"${manifest.id}" is not under a namespace you own in Plum Store (${owned.length ? owned.join(', ') : 'none yet'}).\n` +
@@ -291,8 +351,60 @@ async function cmdPublish(a: Args) {
 
   const r = await api.publish(store, token, plu, `${manifest.id}-${manifest.version}.plu`, channel, icon);
   console.log(`uploaded ${r.app_id} ${r.version} to ${store} (${channel}): ${r.status}${r.created_app ? ' (new app)' : ''}${r.rotated ? ', key rotation accepted' : ''}`);
-  if (channel === 'beta') console.log(`signed by ${r.publisher_kid ?? '?'}; live now for your beta boxes (plum-dev testers ${r.app_id})`);
-  else console.log(`signed by ${r.publisher_kid ?? '?'}; store countersign ${r.countersign_kind ?? 'none'} — a reviewer publishes it, you get mail either way`);
+  const signedBy = r.signed_by_plum && r.upload_kid
+    ? `uploaded with your key ${r.upload_kid}, signed by Plum with the app key ${r.publisher_kid ?? '?'}`
+    : `signed by ${r.publisher_kid ?? '?'}`;
+  if (channel === 'beta') console.log(`${signedBy}; live now for your beta boxes (plum-dev testers ${r.app_id})`);
+  else console.log(`${signedBy}; a reviewer publishes it, you get mail either way`);
+}
+
+/** A token from --token / PLUM_PUBLISHER_TOKEN / login, else — inside GitHub Actions — one traded for the job's OIDC token. */
+async function publishCredentials(a: Args): Promise<{ store: string; token: string }> {
+  try {
+    return storeCredentials({ store: str(a.flags, 'store'), token: str(a.flags, 'token') });
+  } catch (e) {
+    const store = (str(a.flags, 'store') || process.env.PLUM_STORE_URL || loadCredentials()?.store || 'https://store.plum.im').replace(/\/+$/, '');
+    const token = await api.githubPublisherToken(store);
+    if (!token) throw e;
+    console.log('using a short-lived token from this GitHub Actions run (trusted publishing)');
+    return { store, token };
+  }
+}
+
+async function cmdHandover(a: Args) {
+  const appId = a.pos[0];
+  if (!appId) throw new UsageError('handover <app-id> [--recovery <recovery.key>] [--key <your.key>]');
+  const { store, token } = storeCredentials({ store: str(a.flags, 'store'), token: str(a.flags, 'token') });
+  let st = await api.appSigning(store, token, appId);
+  if (st.state === 'active') {
+    console.log(`${appId} is already signed by Plum (app key ${st.app_key_kid}). Keep uploading with your key as before.`);
+    return;
+  }
+  if (st.mode === null) st = await api.appSigning(store, token, appId, true);
+  if (st.state === 'active') {
+    console.log(`${appId} is now signed by Plum (app key ${st.app_key_kid}); no box had it yet, so nothing else is needed.`);
+    return;
+  }
+  if (!st.app_key_pub || !st.current_kid) throw new Error('the store did not return the app key');
+  // Boxes trust the key the app was last published with; that key (or its recovery key) signs the move once.
+  const recovery = str(a.flags, 'recovery');
+  const own = loadKey(str(a.flags, 'key') ?? keyPath());
+  let rot: Rotation;
+  if (recovery) {
+    if (!st.current_pub) throw new Error('the store does not know the full current key; sign with --key <the key the app was published with>');
+    rot = makeRotation(appId, parsePublicKey(st.current_pub), { pub: parsePublicKey(st.app_key_pub) }, loadKey(recovery), 'recovery');
+  } else {
+    if (kid(own.pub) !== st.current_kid) {
+      throw new Error(
+        `${appId} was last published with ${st.current_kid}, but this key is ${kid(own.pub)}.\n` +
+          '  Run it where that key is (--key <file>), or sign with its recovery key: --recovery <recovery.key>.',
+      );
+    }
+    rot = makeRotation(appId, own.pub, { pub: parsePublicKey(st.app_key_pub) }, own, 'old');
+  }
+  const done = await api.putAppSigningRotation(store, token, appId, rot);
+  console.log(`${appId}: boxes move from ${st.current_kid} to Plum's app key ${done.app_key_kid} with the next version.`);
+  console.log('Keep uploading with your own key (plum-dev publish). If you lose it, add a new one at developer.plum.im › Keys.');
 }
 
 async function cmdTesters(a: Args) {
@@ -317,16 +429,27 @@ async function cmdTesters(a: Args) {
   } else throw new UsageError('testers <app-id> [list | add <serial> | rm <serial>]');
 }
 
+/** "plum_pub_…abcd": the kind and the last four, never the secret part. */
+export function maskToken(t: string): string {
+  const kind = /^plum_[a-z]+_/.exec(t)?.[0] ?? '';
+  return `${kind}…${t.length > kind.length + 8 ? t.slice(-4) : ''}`;
+}
+
 async function cmdEscrow(a: Args) {
   const verb = a.pos[0];
+  // A passphrase on the command line stays in the shell history and in `ps`.
+  if (a.flags.passphrase !== undefined) {
+    throw new UsageError('escrow: --passphrase was removed (it ends up in shell history). Type it at the prompt, or set PLUM_ESCROW_PASSPHRASE.');
+  }
   const which = a.flags['recovery-key'] ? keyPath() + '.recovery' : keyPath();
   if (verb === 'seal') {
     if (!existsSync(which)) throw new Error(`${which} not found`);
-    const pass = str(a.flags, 'passphrase') ?? process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase (min 8 chars, not stored anywhere): '));
+    const pass = process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase (min 8 chars, not stored anywhere): '));
     const blob = sealEscrow(readFileSync(which), pass);
     const out = str(a.flags, 'o') ?? str(a.flags, 'out');
     if (out) {
       writeFileSync(out, blob + '\n', { mode: 0o600 });
+      chmodSync(out, 0o600);
       console.log(`${out}: escrow blob for ${basename(which)} — paste it into developer.plum.im › Signing keys › Escrow`);
     } else console.log(blob);
     return;
@@ -334,11 +457,12 @@ async function cmdEscrow(a: Args) {
   if (verb === 'open') {
     const file = a.pos[1];
     if (!file) throw new UsageError('escrow open <blob-file> [-o key-file]');
-    const pass = str(a.flags, 'passphrase') ?? process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase: '));
+    const pass = process.env.PLUM_ESCROW_PASSPHRASE ?? (await ask('escrow passphrase: '));
     const key = openEscrow(readFileSync(file, 'utf8'), pass);
     const out = str(a.flags, 'o') ?? str(a.flags, 'out') ?? which;
     if (existsSync(out) && !a.flags.force) throw new Error(`${out} exists; pass --force to overwrite`);
     writeFileSync(out, key, { mode: 0o600 });
+    chmodSync(out, 0o600);
     console.log(`restored ${out}`);
     return;
   }
@@ -413,7 +537,7 @@ async function cmdInspect(a: Args) {
   if (a.flags.json) { console.log(JSON.stringify({ ...info, verify: v }, null, 2)); return; }
   console.log(`publisher  ${info.publisher ?? '(unsigned)'}${info.publisher ? '  kid ' + kid(parsePublicKey(info.publisher)) : ''}`);
   if (info.recovery) console.log(`recovery   ${info.recovery}  kid ${kid(parsePublicKey(info.recovery))}`);
-  console.log(`signature  ${v.ok ? 'verifies' : v.reason}`);
+  console.log(`signature  ${v.ok ? (v.form === 'v2' ? 'verifies (signed by Plum with the app key)' : 'verifies') : v.reason}`);
   console.log(`files      ${info.files.length}`);
   for (const f of info.files) console.log(`  ${f}`);
 }
@@ -471,7 +595,7 @@ async function pushOnce(target: string, a: Args) {
     );
   }
   const r = await api.install(c, plu, appId);
-  console.log(`installed ${r.app_id} ${r.version} on ${c.box}  →  ${c.box}${r.url}${r.countersign_kind ? '' : '   (developer build: signed by ' + r.publisher_kid + ', no store countersign)'}`);
+  console.log(`installed ${r.app_id} ${r.version} on ${c.box}  →  ${c.box}${r.url}   (developer build: signed by ${r.publisher_kid}, not from the store)`);
   return { c, manifest };
 }
 
@@ -681,11 +805,11 @@ async function cmdWhoami() {
     const k = loadKey(keyPath());
     console.log(`publisher  ${formatPublicKey(k.pub)}  kid ${kid(k.pub)}`);
   } else console.log('publisher  (no key; run plum-dev keygen)');
-  if (c) console.log(`box        ${c.box}${c.namespace ? '  namespace ' + c.namespace : ''}${c.paired_at ? '  paired ' + c.paired_at : ''}`);
+  if (c) console.log(`box        ${c.box}${c.namespace ? '  namespace ' + c.namespace : ''}${c.paired_at ? '  paired ' + c.paired_at : ''}${c.token_expires_at ? '  token until ' + c.token_expires_at : ''}`);
   else console.log('box        (not paired; run plum-dev pair <box-url>)');
   if (c?.emulator) console.log(`emulator   ${c.emulator.box}  (plum-dev push --target emulator)`);
   if (c?.publisher_token) {
-    console.log(`store      ${c.store || 'https://store.plum.im'}  token ${c.publisher_token.slice(0, 17)}…`);
+    console.log(`store      ${c.store || 'https://store.plum.im'}  token ${maskToken(c.publisher_token)}`);
     const { store, token } = storeCredentials({});
     const ns = (await refreshStoreNamespaces(store, token)) ?? c.store_namespaces;
     console.log(`namespace  ${ns?.length ? ns.join(', ') : ns ? '(none yet — open developer.plum.im once)' : '(unknown — the store did not answer)'}`);
@@ -695,8 +819,9 @@ async function cmdWhoami() {
 const HELP = `plum-dev ${VERSION} — build, sign and install Plum Box apps on your own box
 
   keygen [--force]                       create publisher + recovery keys
-  pair <box-url> [--name N] [--namespace dev.me.] [--code 123456] [--insecure]
-  login --box <url> --token <plum_pat_…>  |  login --publisher-token <plum_pub_…> [--store <url>]
+  pair <box-url> [--name N] [--namespace dev.me.] [--code ABCD-2345] [--insecure]
+                                         --insecure: a LAN address without a matching certificate; pins it
+  login --box <url> --token <plum_pat_…> [--insecure]  |  login --publisher-token <plum_pub_…> [--store <url>]
   init <name> [--template panel|server-go] [--namespace dev.you.] [--id <app id>]
   validate [dir|.plu] [--allow-host-arch]
   package [dir] [-o out.plu] [--rotation rotation.json] [--no-recovery]
@@ -729,7 +854,7 @@ export async function main(argv: string[]): Promise<void> {
     keygen: cmdKeygen, pair: cmdPair, login: cmdLogin, init: cmdInit, validate: cmdValidate, package: cmdPackage, sign: cmdSign,
     inspect: cmdInspect, build: cmdBuild, push: cmdPush, logs: cmdLogs, status: cmdStatus, restart: cmdRestart, uninstall: cmdUninstall,
     serve: cmdServe, rotate: cmdRotate, whoami: cmdWhoami, publish: cmdPublish, testers: cmdTesters, escrow: cmdEscrow,
-    emulator: cmdEmulator,
+    emulator: cmdEmulator, handover: cmdHandover,
   };
   const fn = commands[a.cmd];
   if (!fn) throw new UsageError(`unknown command "${a.cmd}"\n\n${HELP}`);
@@ -745,12 +870,31 @@ export function errorHint(e: api.BoxError): string | undefined {
     case 'namespace_required':
       return `the app id must be under a namespace you own — plum-dev whoami shows yours (developer.plum.im/namespaces)`;
     case 'key_not_registered':
-      return 'register this key in the console first (developer.plum.im/keys); plum-dev whoami prints its public line';
+      return 'register this key in the console first (developer.plum.im/keys); plum-dev whoami prints its public line. A second key starts 48 hours after you add it';
+    case 'not_connected':
+      return 'connect this workflow to the app in the console (developer.plum.im › your app › GitHub): owner, repository, workflow file name';
+    case 'token_app_scope':
+      return 'this GitHub workflow is connected to other apps; connect it to this one too (developer.plum.im › your app › GitHub)';
+    case 'signed_by_plum':
+      return 'Plum signs this app; a lost key is replaced at developer.plum.im/keys (no rotation needed)';
     case 'publisher_untrusted':
       return 'the box trusts this key only for the namespace you paired with (plum-dev whoami) — change "id" in manifest.json, or pair again with --namespace';
     case 'version_exists':
     case 'version_not_increasing':
       return 'raise "version" in manifest.json';
+    case 'pairing_closed':
+      return 'the box owner opens Settings › Developer and presses "Accept pairing"; then run plum-dev pair again within 10 minutes';
+    case 'pairing_locked':
+      return `too many wrong codes, so the box stopped pairing for a while${e.retryAfter ? ` — try again in about ${Math.ceil(e.retryAfter / 60)} min` : ''}; the owner is told on the box`;
+    case 'pairing_rate_limited':
+      return `too many pairing requests from here — wait${e.retryAfter ? ` about ${Math.ceil(e.retryAfter / 60)} min` : ' a few minutes'} and run plum-dev pair again`;
+    case 'pairing_failed':
+    case 'pairing_code_invalid':
+      if (e.status === 404) return 'the request expired or was withdrawn on the box — run plum-dev pair again for a new code';
+      return 'the code did not match — use the code the box shows for this request (same kid), letters and digits as shown';
+  }
+  if (e.origin === 'box' && e.status === 401) {
+    return 'the box no longer accepts this developer token (it expired, or was revoked) — run plum-dev pair <box-url> again (for the emulator: plum-dev emulator login)';
   }
   if (e.origin === 'store' && e.status === 401) return 'the publisher token was refused — make a new one at developer.plum.im/tokens, then plum-dev login --publisher-token <plum_pub_…>';
   return undefined;

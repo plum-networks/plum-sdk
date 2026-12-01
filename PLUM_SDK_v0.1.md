@@ -152,6 +152,14 @@ interface FileHandle {
 
 모두 `Error` 상속, 에러 객체에 `code: string` 필드 있음.
 
+> **권한의 한계.** `PermissionDeniedError` 는 SDK 를 거치는 정직한 앱을 위한 페이지 안 검사일 뿐이다.
+> 패널 페이지는 박스와 **같은 출처**(`/apps/<id>/`)에서 열리므로, 앱 코드가 SDK 없이
+> `fetch('/api/…')` 를 부르면 브라우저가 사용자의 세션 쿠키를 붙이고 박스는 그 사용자로 받는다.
+> 즉 manifest 의 `permissions` 는 패널 코드가 할 수 있는 일을 막지 못한다(그 사용자의 파일 전체,
+> 주인이 열면 관리 API 까지). 서드파티 패널은 "사용자 세션 전체를 가진 코드"로 보고 믿는 발행자의
+> 것만 설치한다. 서버 `.plu` 는 control 소켓에서 권한을 검사받는다. 패널을 다른 출처로 떼어 놓는
+> 방식은 아직 정해지지 않았다.
+
 ## 사용 예 — Open / Edit / Save 라운드트립
 
 ```js
@@ -300,7 +308,8 @@ svc.Publish(plumsvc.Files,     "out/report.pdf",        "Reports/report.pdf") //
 **규칙**
 
 - 큰 파일은 `PLUM_APP_DATA_DIR` 에 받은 뒤 `Publish` 로 사용자 스토리지에 넘긴다 (브라우저 경유 ❌).
-- `bin` 은 번들 안 상대경로 실행 파일. 현재 **first-party 전용**(서명 검증 전까지) — arm64 ELF.
+- `bin` 은 번들 안 상대경로 실행 파일 — 정적 arm64 ELF. 번들은 박스 주인이 신뢰한 발행자 키로 서명돼야 설치된다(`plum-dev pair` / 스토어 덧서명).
+- `Publish` 의 src 는 일반 파일·폴더만: 심볼릭 링크(또는 그것을 담은 폴더)는 `ErrNotPublishable` 로 거절된다.
 - `healthPath`(기본 `/healthz`)가 `<500` 을 반환하면 ready 로 표시.
 - `plumsvc` 는 지금 다운로더에 동봉돼 있으나, 추후 서드파티용 공유 모듈로 분리 예정.
 

@@ -8,6 +8,15 @@
 # token, and npm attaches provenance on its own. Trusted publishing works only
 # on GitHub-hosted runners — not on the company's N100 runner — and this
 # repository is public, so they cost nothing.
+#
+# Two jobs (FI-09). `build` has no publish rights: it checks that the tag is on
+# main, installs without running dependency install scripts, builds, tests and
+# packs the tarball. Only `publish` may mint the OIDC token, and it runs
+# nothing from the repository or its dependencies — it downloads the tarball
+# and hands it to npm. Keep this file's name and keep `environment:` out: the
+# npm trusted-publisher entry names publish.yml with no environment
+# (RELEASE-TARGETS.md).
+
 name: publish
 
 on:
@@ -16,26 +25,36 @@ on:
 
 permissions:
   contents: read
-  id-token: write # the OIDC token npm checks
 
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      name: ${{ steps.pkg.outputs.name }}
+      version: ${{ steps.pkg.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main. Release tags go on commits that are already on main."
+            exit 1
+          fi
+
       # No registry-url: setup-node would write an .npmrc that asks for a token.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: npm 11.5.1 or newer (trusted publishing)
-        run: npm install -g npm@11 && npm --version
 
       - name: Which package, and does the tag match its version
         id: pkg
@@ -55,7 +74,10 @@ jobs:
           echo "name=@plumbox/$short" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - run: npm ci
+      # Dependency install scripts do not run. esbuild (under tsup) still
+      # works from its platform package; if a dependency ever needs its
+      # script, `npm rebuild <that package>` here, by name.
+      - run: npm ci --ignore-scripts
 
       - name: Build, typecheck, test
         env:
@@ -75,7 +97,49 @@ jobs:
             exit 1
           fi
 
-      - name: Publish
+      - name: Pack
         env:
           DIR: ${{ steps.pkg.outputs.dir }}
-        run: npm publish -w "$DIR" --access public
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
+          npm pack -w "$DIR" --ignore-scripts --pack-destination "$RUNNER_TEMP/pkg"
+          ls -l "$RUNNER_TEMP/pkg"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/pkg/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the OIDC token npm checks — this job only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/pkg
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: npm 11.5.1 (trusted publishing needs 11.5.1 or newer)
+        run: npm install -g --ignore-scripts npm@11.5.1 && npm --version
+
+      - name: Publish
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tgz=("$RUNNER_TEMP"/pkg/*.tgz)
+          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::expected one package tarball, found ${#tgz[@]}"; exit 1; }
+          echo "publishing $NAME@$VERSION from ${tgz[0]}"
+          npm publish "${tgz[0]}" --access public --ignore-scripts

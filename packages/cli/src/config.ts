@@ -1,6 +1,6 @@
 // ~/.config/plum-dev/: credentials.json (box url + developer token, 0600),
 // publisher.key and publisher.key.recovery (see keys.ts).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,6 +18,12 @@ export interface Credentials {
   kid?: string;
   namespace?: string;
   paired_at?: string;
+  // When the box's developer token stops working (newer boxes: 90 days after
+  // pairing). Absent for a box that issues tokens without an end.
+  token_expires_at?: string;
+  // `pair --insecure` / `login --insecure`: the SHA-256 of the box's TLS
+  // certificate, pinned (pin.ts). Every request to the box must present it.
+  box_cert_sha256?: string;
   // Plum Store publishing (plum-dev publish): a publisher token from the
   // developer console (developer.plum.im › CLI tokens), never the box token.
   store?: string;
@@ -43,7 +49,9 @@ export function loadCredentials(): Credentials | null {
 
 export function saveCredentials(c: Credentials): void {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(join(configDir(), 'credentials.json'), JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  const p = join(configDir(), 'credentials.json');
+  writeFileSync(p, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(p, 0o600); // `mode` applies only when the file is created
 }
 
 export const DEFAULT_STORE = 'https://store.plum.im';
