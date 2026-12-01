@@ -67,7 +67,7 @@ export function isNativeRedirect(uri: string): boolean {
   return uri.length > scheme.length + 1;
 }
 
-export const ALLOWED_PERMISSIONS = ['files:read', 'files:write', 'user:profile', 'service:call'] as const;
+export const ALLOWED_PERMISSIONS = ['files:read', 'files:write', 'photos:write', 'user:profile', 'service:call'] as const;
 export const ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 /**
  * KEEP IN SYNC with plum-store app/manifest.py (VERSION_RE) and plum-box-core

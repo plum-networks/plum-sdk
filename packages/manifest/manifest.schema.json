@@ -60,6 +60,7 @@
         "enum": [
           "files:read",
           "files:write",
+          "photos:write",
           "user:profile",
           "service:call"
         ]
