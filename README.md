@@ -76,7 +76,7 @@ key offline and delete it from the laptop — the CLI only needs the public half
 
 Override the paths with `PLUM_DEV_HOME` (config dir) and `PLUM_DEV_KEY` (key
 file) — that is how CI passes a key in; see
-[plum-publish-action](https://github.com/plum-networks/plum-publish-action).
+[Publish from GitHub](https://developer.plum.im/docs/github-actions).
 
 ### 3. Scaffold an app
 
