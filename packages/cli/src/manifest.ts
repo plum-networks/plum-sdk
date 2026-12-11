@@ -20,6 +20,7 @@ export interface Manifest {
   server?: { bin: string; args?: string[]; healthPath?: string; limits?: ServerLimits };
   clients?: ClientSpec[];
   protocols?: ProtocolSpec[];
+  mcp?: MCPSpec;
 }
 
 /** One registered OAuth client of the app (a companion app). */
@@ -36,6 +37,32 @@ export interface ProtocolSpec {
   type: string;
   mount: string;
 }
+
+/** manifest.mcp: AI tools the app's service answers (core publishes them on /mcp). */
+export interface MCPSpec {
+  tools: MCPTool[];
+}
+
+/** One AI tool. Published as "<manifest.id>.<name>"; a call is POST path with the arguments as JSON. */
+export interface MCPTool {
+  name: string;
+  title?: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+  path: string;
+}
+
+/** Limits mirroring plum-box-core internal/apps/mcp.go (validateMCP). */
+export const MAX_MCP_TOOLS = 32;
+export const MAX_MCP_TITLE = 80;
+export const MAX_MCP_DESCRIPTION = 1024;
+export const MAX_MCP_SCHEMA_BYTES = 8 * 1024;
+export const MAX_MCP_PUBLISHED_NAME = 128;
+export const MCP_TOOL_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,63}$/;
+export const MCP_TOOL_PATH_RE = /^\/[A-Za-z0-9._~/-]{0,255}$/;
+export const MCP_ANNOTATIONS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const;
 
 export const PROTOCOL_TYPES = ['webdav', 'caldav', 'carddav'] as const;
 export const MAX_PROTOCOLS = 4;
@@ -215,7 +242,67 @@ export function validateManifest(raw: Buffer, exists?: (rel: string) => boolean)
       });
     }
   }
+  if (m.mcp !== undefined) validateMCP(m, err);
   return { manifest: m, problems };
+}
+
+function mcpText(s: unknown, min: number, max: number): string | null {
+  if (s === undefined && min === 0) return null;
+  if (typeof s !== 'string') return 'must be a string';
+  const n = [...s.trim()].length;
+  if (n < min || n > max) return `${min}..${max} characters`;
+  if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(s)) return 'has a control character';
+  return null;
+}
+
+function mcpSchema(v: unknown, input: boolean): string | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'must be a JSON object';
+  if (Buffer.byteLength(JSON.stringify(v)) > MAX_MCP_SCHEMA_BYTES) return `larger than ${MAX_MCP_SCHEMA_BYTES} bytes`;
+  if (input && (v as Record<string, unknown>).type !== 'object') return 'must have "type": "object"';
+  return null;
+}
+
+/** Mirrors plum-box-core apps.validateMCP. */
+function validateMCP(m: Manifest, err: (msg: string) => void): void {
+  const spec = m.mcp as unknown;
+  if (typeof spec !== 'object' || spec === null) { err('mcp must be an object'); return; }
+  const tools = (spec as MCPSpec).tools as unknown;
+  if (!Array.isArray(tools) || tools.length === 0) { err('mcp.tools: at least one tool (or leave mcp out)'); return; }
+  if (tools.length > MAX_MCP_TOOLS) err(`mcp.tools: at most ${MAX_MCP_TOOLS} tools`);
+  if (!m.server) err('mcp requires server');
+  if (!(m.permissions ?? []).includes('service:call')) err('mcp requires the "service:call" permission');
+  const seen = new Set<string>();
+  tools.forEach((t, i) => {
+    const at = `mcp.tools[${i}]`;
+    if (typeof t !== 'object' || t === null) { err(`${at} must be an object`); return; }
+    const tool = t as MCPTool;
+    if (typeof tool.name !== 'string' || !MCP_TOOL_NAME_RE.test(tool.name)) err(`${at}.name must match ${MCP_TOOL_NAME_RE.source}`);
+    else if (`${m.id}.${tool.name}`.length > MAX_MCP_PUBLISHED_NAME) err(`${at}.name "${tool.name}": id + "." + name is longer than ${MAX_MCP_PUBLISHED_NAME} characters`);
+    else if (seen.has(tool.name)) err(`${at}.name "${tool.name}" repeated`);
+    else seen.add(tool.name);
+    const title = mcpText(tool.title, 0, MAX_MCP_TITLE);
+    if (title) err(`${at}.title: ${title}`);
+    const desc = mcpText(tool.description, 1, MAX_MCP_DESCRIPTION);
+    if (desc) err(`${at}.description: ${desc}`);
+    const input = mcpSchema(tool.inputSchema, true);
+    if (input) err(`${at}.inputSchema: ${input}`);
+    if (tool.outputSchema !== undefined) {
+      const output = mcpSchema(tool.outputSchema, false);
+      if (output) err(`${at}.outputSchema: ${output}`);
+    }
+    if (tool.annotations !== undefined) {
+      const a = tool.annotations as Record<string, unknown>;
+      if (typeof a !== 'object' || a === null) err(`${at}.annotations must be an object`);
+      else for (const [k, v] of Object.entries(a)) {
+        if (!(MCP_ANNOTATIONS as readonly string[]).includes(k)) err(`${at}.annotations: unknown hint "${k}"`);
+        else if (typeof v !== 'boolean') err(`${at}.annotations.${k} must be true or false`);
+      }
+    }
+    const path = tool.path;
+    if (typeof path !== 'string' || !MCP_TOOL_PATH_RE.test(path) || path.includes('/../') || path.endsWith('/..') || path.includes('//')) {
+      err(`${at}.path must be an absolute path on the app's service ([A-Za-z0-9._~/-], no "..")`);
+    }
+  });
 }
 
 /** Checks that a server binary is a 64-bit little-endian ELF for arm64. */

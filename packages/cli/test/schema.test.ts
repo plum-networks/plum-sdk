@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ALLOWED_PERMISSIONS, ID_RE, parseByteSize, validateManifest, MAX_CLIENTS, CLIENT_PLATFORMS, MAX_CLIENT_REDIRECTS, CLIENT_LABEL_RE, MAX_PROTOCOLS, PROTOCOL_TYPES, RESERVED_APP_IDS, VERSION_RE, MAX_NAME_CHARS } from '../src/manifest.js';
+import { ALLOWED_PERMISSIONS, ID_RE, parseByteSize, validateManifest, MAX_CLIENTS, CLIENT_PLATFORMS, MAX_CLIENT_REDIRECTS, CLIENT_LABEL_RE, MAX_PROTOCOLS, PROTOCOL_TYPES, MAX_MCP_TOOLS, MAX_MCP_TITLE, MAX_MCP_DESCRIPTION, MCP_TOOL_NAME_RE, MCP_TOOL_PATH_RE, MCP_ANNOTATIONS, RESERVED_APP_IDS, VERSION_RE, MAX_NAME_CHARS } from '../src/manifest.js';
 
 const schema = JSON.parse(readFileSync(join(__dirname, '..', '..', 'manifest', 'manifest.schema.json'), 'utf8')) as {
   required: string[];
@@ -169,5 +169,63 @@ describe('manifest id, name and version', () => {
   it('agrees with the schema the store package ships', () => {
     expect(schema.properties.version.pattern).toBe(VERSION_RE.source);
     expect(schema.properties.name.maxLength).toBe(MAX_NAME_CHARS);
+  });
+});
+
+describe('manifest mcp (AI tools)', () => {
+  // Mirrors plum-box-core internal/apps/mcp.go validateMCP: a tool needs a
+  // service to answer it and the service:call permission the owner can switch off.
+  const base = { id: 'dev.a.todo', name: 'Todo', version: '1.0.0', permissions: ['service:call'], server: { bin: 'svc' } };
+  const tool = {
+    name: 'add_task',
+    title: 'Add a task',
+    description: 'Add a task with an optional due date.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    path: '/mcp/add_task',
+  };
+  const errorsOf = (mcp: unknown, extra: Record<string, unknown> = {}) =>
+    validateManifest(Buffer.from(JSON.stringify({ ...base, ...extra, mcp })))
+      .problems.filter((p) => p.level === 'error')
+      .map((p) => p.message);
+
+  it('accepts a well-formed tool', () => {
+    expect(errorsOf({ tools: [tool] })).toEqual([]);
+    expect(errorsOf({ tools: [{ ...tool, title: undefined, annotations: undefined, outputSchema: { type: 'object' } }] })).toEqual([]);
+  });
+
+  it('requires a server and the service:call permission', () => {
+    expect(errorsOf({ tools: [tool] }, { server: undefined })).toContain('mcp requires server');
+    expect(errorsOf({ tools: [tool] }, { permissions: [] })).toContain('mcp requires the "service:call" permission');
+  });
+
+  it('refuses what the box refuses', () => {
+    expect(errorsOf({ tools: [] })[0]).toMatch(/at least one tool/);
+    expect(errorsOf({ tools: [{ ...tool, name: 'Add Task' }] })[0]).toMatch(/name/);
+    expect(errorsOf({ tools: [tool, tool] })[0]).toMatch(/repeated/);
+    expect(errorsOf({ tools: [{ ...tool, description: '' }] })[0]).toMatch(/description/);
+    expect(errorsOf({ tools: [{ ...tool, title: 'x'.repeat(81) }] })[0]).toMatch(/title/);
+    expect(errorsOf({ tools: [{ ...tool, inputSchema: { type: 'string' } }] })[0]).toMatch(/inputSchema/);
+    expect(errorsOf({ tools: [{ ...tool, inputSchema: { type: 'object', description: 'x'.repeat(9000) } }] })[0]).toMatch(/larger than/);
+    expect(errorsOf({ tools: [{ ...tool, annotations: { readOnlyHint: 'yes' } }] })[0]).toMatch(/annotations/);
+    expect(errorsOf({ tools: [{ ...tool, annotations: { sneaky: true } }] })[0]).toMatch(/unknown hint/);
+    for (const path of ['mcp/add', '/mcp/../admin', '/mcp//add', '/mcp/..', '/mcp/add?x=1']) {
+      expect(errorsOf({ tools: [{ ...tool, path }] })[0]).toMatch(/path/);
+    }
+    const many = Array.from({ length: MAX_MCP_TOOLS + 1 }, (_, i) => ({ ...tool, name: `t${i}` }));
+    expect(errorsOf({ tools: many }).some((m) => new RegExp(`at most ${MAX_MCP_TOOLS}`).test(m))).toBe(true);
+    const longId = 'dev.' + 'a'.repeat(120);
+    expect(errorsOf({ tools: [{ ...tool, name: 'abcdefgh' }] }, { id: longId })[0]).toMatch(/longer than 128/);
+  });
+
+  it('agrees with the schema the store package ships', () => {
+    const mcp = schema.properties.mcp;
+    expect(mcp.properties.tools.maxItems).toBe(MAX_MCP_TOOLS);
+    const item = mcp.properties.tools.items.properties;
+    expect(item.name.pattern).toBe(MCP_TOOL_NAME_RE.source);
+    expect(new RegExp(item.path.pattern).source).toBe(MCP_TOOL_PATH_RE.source);
+    expect(item.title.maxLength).toBe(MAX_MCP_TITLE);
+    expect(item.description.maxLength).toBe(MAX_MCP_DESCRIPTION);
+    expect(Object.keys(item.annotations.properties)).toEqual([...MCP_ANNOTATIONS]);
   });
 });

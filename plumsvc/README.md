@@ -29,6 +29,21 @@ http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 | `PublishEvent(ctx, payload)` | — | an `apps:<id>` event on the user's change channel |
 | `Entitlements(ctx)` | — | paid features the user holds (`ErrNotImplemented` on boxes without receipts) |
 
+## AI tools (`manifest.mcp`)
+
+Tools the app lists in `manifest.mcp` are published on the box's `/mcp`
+endpoint for AI clients the owner connected. Each call arrives as `POST <path>`
+with the arguments as JSON and `X-Plum-Via: mcp`. See
+[`examples/todo-mcp`](../examples/todo-mcp).
+
+| Helper | What |
+|---|---|
+| `ToolCallOf(r)` | the tool name, and whether the request is an AI tool call at all |
+| `DecodeToolArgs(r, &v)` | the arguments, refusing unknown fields so the model learns its mistake |
+| `WriteToolJSON(w, v)` | `v` as the structured result (and as text) |
+| `WriteToolText(w, s)` / `WriteToolError(w, s)` | a text answer, or an error the model reads |
+| `WriteToolResult(w, res)` | a whole MCP result you built yourself |
+
 Authorisation is by socket ownership: the box hands the control socket to the
 app's own OS account, so there is no token. Every call is scoped by core to the
 verified (user, app) and gated on the app's effective manifest permissions —

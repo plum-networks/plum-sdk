@@ -45,7 +45,10 @@ import { manifestSchemaPath } from '@plumbox/manifest';   // …/node_modules/@p
 `mimeTypes`, `mobile`, `permissions` (the four the box grants),
 `server` (`bin`, `args`, `healthPath`, `limits.memory|cpu|pids`) and
 `clients[]` (companion-app OAuth clients: `client_id`, `display_name`,
-`platform`, `redirect_uris`, `scopes_allowed`).
+`platform`, `redirect_uris`, `scopes_allowed`), `protocols[]` (WebDAV, CalDAV,
+CardDAV mounts) and `mcp.tools[]` (AI tools the box publishes on its `/mcp`
+endpoint: `name`, `title`, `description`, `inputSchema`, `outputSchema`,
+`annotations`, `path`).
 
 The schema is deliberately `additionalProperties: true`: a manifest written for
 a newer box still validates on an older one, and the box ignores what it does
