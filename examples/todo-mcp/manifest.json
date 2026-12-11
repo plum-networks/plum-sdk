@@ -1,0 +1,53 @@
+{
+  "id": "dev.example.todo",
+  "name": "Todo (AI tools example)",
+  "version": "0.1.0",
+  "description": "A minimal to-do service whose tasks an AI client such as Claude can add, list and complete through the box's /mcp endpoint.",
+  "permissions": ["service:call"],
+  "server": { "bin": "todo-svc", "healthPath": "/healthz", "limits": { "memory": "64M", "cpu": 25 } },
+  "mcp": {
+    "tools": [
+      {
+        "name": "add_task",
+        "title": "Add a task",
+        "description": "Add a task to the user's to-do list. Give due as an ISO 8601 date-time in the user's time zone when the user names a time, for example \"the day after tomorrow at 3pm\".",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "due": { "type": "string", "format": "date-time" }
+          },
+          "required": ["title"],
+          "additionalProperties": false
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        "path": "/mcp/add_task"
+      },
+      {
+        "name": "list_tasks",
+        "title": "List tasks",
+        "description": "List the user's open tasks, soonest due first. Set include_done to also list finished ones.",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "include_done": { "type": "boolean" } },
+          "additionalProperties": false
+        },
+        "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        "path": "/mcp/list_tasks"
+      },
+      {
+        "name": "complete_task",
+        "title": "Complete a task",
+        "description": "Mark one task as done, by the id list_tasks or add_task gave.",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "id": { "type": "string" } },
+          "required": ["id"],
+          "additionalProperties": false
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "path": "/mcp/complete_task"
+      }
+    ]
+  }
+}
